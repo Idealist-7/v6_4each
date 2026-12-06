@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"v6_4each/internal/firewall"
 	"v6_4each/internal/games"
 	"v6_4each/internal/obs"
-	"v6_4each/internal/probe"
 	sigpkg "v6_4each/internal/signal"
 	"v6_4each/internal/transport"
 	"v6_4each/internal/ui"
@@ -70,9 +68,9 @@ func defaultStatePath() string {
 }
 
 func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Engine, core.GameRepo, error) {
-	prb := probe.NewWindowsProbe(hub)
+	prb := newPlatformProbe(hub)
 	mockNIC := vnic.NewMockNIC()
-	var nic core.VirtualNIC = vnic.NewWinTunNIC(hub)
+	var nic core.VirtualNIC = newPlatformNIC(hub)
 	if dryRun {
 		nic = mockNIC
 	}
@@ -81,22 +79,6 @@ func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Eng
 
 func buildEngine(hub *obs.Hub, dryRun bool) (*core.Engine, core.GameRepo, error) {
 	return buildEngineForState(hub, dryRun, defaultStatePath())
-}
-
-func openAppWindow(url string) {
-	// Prefer native-looking Edge/Chrome --app window (FlClash-like standalone window), fallback to explorer.
-	edgePaths := []string{
-		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
-	}
-	for _, p := range edgePaths {
-		if _, err := os.Stat(p); err == nil {
-			_ = exec.Command(p, "--app="+url, "--window-size=1180,780").Start()
-			return
-		}
-	}
-	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 }
 
 func main() {

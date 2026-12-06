@@ -70,6 +70,46 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function detectMacOS() {
+  const ua = navigator.userAgent || "";
+  const plat = navigator.platform || "";
+  return /Mac/i.test(plat) || /Macintosh|Mac OS X/i.test(ua);
+}
+
+const onMac = detectMacOS();
+
+function realNicName() {
+  return onMac ? "utun" : "WinTun";
+}
+
+function dryRunStandbyHint() {
+  return onMac
+    ? "演练模式 (内存 MockNIC，无需 root / utun)"
+    : "演练模式 (内存模拟网卡，无需 WinTun)";
+}
+
+function applyPlatformCopy() {
+  if (!onMac) return;
+  const nonAdmin = $("nonAdminNoticeText");
+  if (nonAdmin) {
+    nonAdmin.innerHTML = "当前未以 root 运行：如未以 root 启动或暂不创建 utun，可先开启<strong>无驱动演练模式（Dry-Run）</strong>测试界面与信令。";
+  }
+  const dryDesc = $("dryRunToggleDesc");
+  if (dryDesc) {
+    dryDesc.textContent = "使用内存 MockNIC 模拟虚网，无需 root，也不创建 utun";
+  }
+  const bcast = $("adapterPanelDesc");
+  if (bcast) {
+    bcast.textContent = "macOS 上 255.255.255.255 有限广播是尽力路由进 utun，不等价于 WinTun 接口 Metric";
+  }
+  const vipLabel = $("chkTestSrvVIP") && $("chkTestSrvVIP").closest("label");
+  if (vipLabel) {
+    vipLabel.title = "联机启动后同时监听虚网 10.66.x.x，可直接测虚网隧道与 utun";
+  }
+  const nicBadge = $("diagNicBadge");
+  if (nicBadge) nicBadge.textContent = "utun";
+}
+
 function loadConfig() {
   try {
     const raw = localStorage.getItem("v6_4each_cfg");
@@ -284,7 +324,7 @@ function syncConfigInputs(forceDrawer = false) {
     const mtu = resolvedStandbyMTU(c);
     $("sidebarMeta").textContent = `${c.localVip}/16 · ${c.dryRun ? "演练模式" : `MTU ${mtu}`}`;
     $("engineBtnSub").textContent = c.dryRun
-      ? "演练模式 (内存模拟网卡，无需 WinTun)"
+      ? dryRunStandbyHint()
       : `虚拟 IP ${c.localVip} · MTU ${mtu} · 桥接 ${c.bridgeMode}`;
   }
 }
@@ -401,10 +441,10 @@ function renderStatus(payload) {
   // Toolbar Environment Badges
   const adminBadge = $("badgeAdmin");
   if (probe.is_admin) {
-    adminBadge.textContent = "管理员就绪";
+    adminBadge.textContent = onMac ? "root 就绪" : "管理员就绪";
     adminBadge.className = "badge badge-ok";
   } else {
-    adminBadge.textContent = "普通权限";
+    adminBadge.textContent = onMac ? "未以 root 运行" : "普通权限";
     adminBadge.className = "badge badge-warn";
   }
 
@@ -477,7 +517,7 @@ function renderStatus(payload) {
       $("engineBtnText").textContent = "启动纯 IPv6 联机";
       const previewMTU = resolvedStandbyMTU(state.config);
       $("engineBtnSub").textContent = state.config.dryRun
-        ? "演练模式 (内存模拟网卡，无需 WinTun)"
+        ? dryRunStandbyHint()
         : `虚拟 IP ${state.config.localVip} · MTU ${previewMTU} · 桥接 ${state.config.bridgeMode}`;
     }
   }
@@ -1446,7 +1486,7 @@ function renderNetworkDiagnostics(st, tap) {
   $("diagFwProfiles").textContent = `专用:${fw.private_enabled ? "开" : "关"} / 公用:${fw.public_enabled ? "开" : "关"}`;
   $("diagFwRules").textContent = `${(fw.active_rules || []).length} 条`;
 
-  $("diagNicBadge").textContent = nic.mocked ? "MockNIC 演练" : (st.running ? "WinTun 运行中" : "WinTun 待机");
+  $("diagNicBadge").textContent = nic.mocked ? "MockNIC 演练" : (st.running ? `${realNicName()} 运行中` : `${realNicName()} 待机`);
   $("diagNicPrefix").textContent = `${(st.running && st.room?.local_vip) || state.config.localVip}/16 · MTU ${(st.running && nic.mtu) || resolvedStandbyMTU(state.config)}`;
 
   $("cntOut").textContent = String(tap.captured_out || 0);
@@ -1703,7 +1743,7 @@ function wireEvents() {
     const running = !!(state.status && state.status.running);
     const liveDry = !!(state.status?.nic?.mocked ?? state.status?.room?.dry_run);
     if (running && liveDry !== state.config.dryRun) {
-      await restartEngineWithCurrentConfig(state.config.dryRun ? "已切回无驱动演练模式并重启" : "已关闭演练模式并切回 WinTun 真实网卡");
+      await restartEngineWithCurrentConfig(state.config.dryRun ? "已切回无驱动演练模式并重启" : `已关闭演练模式并切回 ${realNicName()} 真实网卡`);
       return;
     }
     showToast(running ? "配置已保存（将在下次重启联机后全部生效）" : "配置已保存");
@@ -1723,11 +1763,11 @@ function wireEvents() {
       saveConfig();
       syncConfigInputs(true);
       if (state.status && state.status.running) {
-        await restartEngineWithCurrentConfig("已退出演练模式并切回真实 WinTun 网卡");
+        await restartEngineWithCurrentConfig(`已退出演练模式并切回真实 ${realNicName()} 网卡`);
         return;
       }
       if (state.status) renderStatus({ status: state.status, counters: state.counters, test_server: state.testServer });
-      showToast("已关闭演练模式，启动联机将使用真实 WinTun 网卡");
+      showToast(`已关闭演练模式，启动联机将使用真实 ${realNicName()} 网卡`);
     })
   );
 
@@ -1827,7 +1867,7 @@ function wireEvents() {
       await refreshStatus();
     } catch (err) {
       showToast("操作失败: " + err.message, true);
-      if (/wintun|administrator|access is denied|管理员|演练模式/i.test(err.message || "")) {
+      if (/wintun|utun|administrator|root|access is denied|管理员|演练模式/i.test(err.message || "")) {
         $("nonAdminNotice").classList.remove("hidden");
       }
     } finally {
@@ -2079,6 +2119,7 @@ function wireEvents() {
 }
 
 async function boot() {
+  applyPlatformCopy();
   initAppearance();
   syncConfigInputs();
   wireEvents();

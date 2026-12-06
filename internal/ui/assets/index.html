@@ -172,7 +172,7 @@
             <line x1="12" y1="16" x2="12" y2="12"/>
             <line x1="12" y1="8" x2="12.01" y2="8"/>
           </svg>
-          <div>当前为普通权限：如未以管理员运行或暂不加载 WinTun，可先开启<strong>无驱动演练模式（Dry-Run）</strong>测试界面与信令。</div>
+          <div id="nonAdminNoticeText">当前为普通权限：如未以管理员运行或暂不加载 WinTun，可先开启<strong>无驱动演练模式（Dry-Run）</strong>测试界面与信令。</div>
         </div>
         <button class="btn btn-secondary btn-sm" id="btnQuickDryRun">启用演练模式</button>
       </div>
@@ -602,7 +602,7 @@
               <div class="panel-head-tight">
                 <div>
                   <h2 class="panel-title">IPv4 网卡与 Metric 广播路由表</h2>
-                  <p class="panel-desc">Windows 有限广播默认仅发往 Metric 最低的默认路由网卡</p>
+                  <p class="panel-desc" id="adapterPanelDesc">Windows 有限广播默认仅发往 Metric 最低的默认路由网卡</p>
                 </div>
                 <button class="btn btn-secondary btn-sm hidden" id="btnDiagUseRedirect">切至 sendto_redirect</button>
               </div>
@@ -747,7 +747,7 @@
           <label class="toggle-card field-full">
             <div>
               <strong>无驱动演练模式 (Dry-Run)</strong>
-              <p>使用内存 MockNIC 模拟虚网，无需管理员权限或 WinTun 驱动</p>
+              <p id="dryRunToggleDesc">使用内存 MockNIC 模拟虚网，无需管理员权限或 WinTun 驱动</p>
             </div>
             <input type="checkbox" class="toggle-input" id="cfgDryRun" />
           </label>

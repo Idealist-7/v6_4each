@@ -7,6 +7,8 @@
 *.dll
 *.so
 *.dylib
+# go build -o v6lan has no extension on macOS/Linux
+/v6lan
 # bundled WinTun driver is tracked on purpose
 !drivers/wintun.dll
 
@@ -34,6 +36,7 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+.openidea/
 
 # ---- v6_4Each runtime state (contains the node private key) & logs ----
 v6lan_state.json

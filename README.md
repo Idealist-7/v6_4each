@@ -8,7 +8,8 @@ V6_4Each 是一个基于 Go 的纯 IPv6 异地局域网联机工具：无需服�
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows11&logoColor=white)](#platform-status)
-[![macOS / Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-planned-lightgrey?logo=apple)](#platform-status)
+[![macOS](https://img.shields.io/badge/macOS-utun%20on%20macos--dev-000000?logo=apple&logoColor=white)](#platform-status)
+[![Linux](https://img.shields.io/badge/Linux-planned-lightgrey?logo=linux&logoColor=white)](#platform-status)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![WinTun](https://img.shields.io/badge/WinTun-0.14.1%20bundled-8B1A1A)](#license)
 
@@ -52,24 +53,26 @@ flowchart LR
 | Platform | Status | Artifact |
 |---|---|---|
 | **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` + official `wintun.dll`（运行需管理员权限） |
-| **macOS** | 🗓 Planned (`utun` backend) — work happens on the `macos-dev` branch | — |
+| **macOS** | ✅ Working on this branch via **utun**（`255.255.255.255` 有限广播为尽力路由，不等价于 WinTun 接口 Metric） | 本地构建 |
 | **Linux** | 🗓 Planned (TUN backend) | — |
 
-The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-specific imports; the virtual-NIC and interface-enumeration layers are Windows-only today. macOS / Linux ports implement `core.VirtualNIC` and `core.AddressProbe` (see [`internal/core/interfaces.go`](internal/core/interfaces.go)) on their own `-dev` branch; open an issue first if you want to take one on.
+The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-specific imports. The virtual NIC is WinTun on Windows and **utun** on this `macos-dev` branch; interface enumeration uses the same `//go:build windows` / `//go:build darwin` split. Linux (TUN) is still planned — it would implement `core.VirtualNIC` and `core.AddressProbe` (see [`internal/core/interfaces.go`](internal/core/interfaces.go)); open an issue first if you want to take that on.
 
 ## Requirements
 
-| | |
-|---|---|
-| OS | Windows 10 / 11 **x64** (WinTun driver) |
-| Admin | **Required** to create the virtual adapter (not for `-dry-run`) |
-| Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
-| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`; the release zip puts it in `drivers\`, and `v6lan.exe` looks there (or next to itself) |
-| Build | Go 1.26+, Git |
+| | Windows | macOS（本分支 `macos-dev`） |
+|---|---|---|
+| OS | Windows 10 / 11 **x64** (WinTun driver) | macOS，虚拟网卡为 **utun** |
+| 权限 | **管理员**才能创建虚拟网卡（`-dry-run` 不需要） | **root**（`sudo`）才能创建 utun（`-dry-run` 不需要） |
+| Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) | 同左 |
+| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`; the release zip puts it in `drivers\`, and `v6lan.exe` looks there (or next to itself) | **不需要** `wintun.dll` |
+| Build | Go 1.26+, Git | Go 1.26+, Git |
 
 ## Quick start
 
 ### 1. Build
+
+Windows（PowerShell）：
 
 ```powershell
 git clone https://github.com/Idealist-7/v6_4each.git
@@ -77,9 +80,19 @@ cd v6_4Each
 go build -o v6lan.exe ./cmd/v6lan          # drivers\wintun.dll is already in the repo
 ```
 
-Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`.
+macOS（本分支 `macos-dev`，不需要 `wintun.dll`）：
 
-### 2. Run it（需要管理员）
+```bash
+go build -o v6lan ./cmd/v6lan
+```
+
+真实网卡模式需要 root：`sudo ./v6lan`（创建 utun）。Dry-run 不需要 root，也不创建 utun：`./v6lan ui -dry-run`。
+
+Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`（仅 Windows；macOS 请本地构建，本分支没有 GitHub Release）。
+
+### 2. Run it
+
+Windows（需要管理员）：
 
 > [!IMPORTANT]
 > **必须以管理员身份运行**：右键 `v6lan.exe` → **以管理员身份运行**，或在管理员终端里执行下面的命令。创建 WinTun 虚拟网卡需要管理员权限，否则会报「创建 WinTun 虚拟网卡被拒绝」。
@@ -91,6 +104,8 @@ Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wi
 启动后控制台地址：`http://127.0.0.1:17640`。
 
 没有管理员权限，或只想先测连通性？运行 `.\v6lan.exe ui -dry-run`：界面、信令和连通性测试全部用内存虚拟网卡跑，不需要管理员，也不会创建真实网卡（**正式进游戏联机必须关闭此模式**）。
+
+macOS（本分支）真实 utun：`sudo ./v6lan`。演练模式：`./v6lan ui -dry-run`（不需要 root，内存 MockNIC，不创建 utun）。控制台同样是 `http://127.0.0.1:17640`。
 
 ### 3. Host & join
 
@@ -160,13 +175,13 @@ go test -run=^$ -bench=SendUnicast -benchtime=1s ./internal/transport
 go vet ./...
 ```
 
-Code is plain Go with no CGO for the main binary. Everything is wired through the interfaces in `internal/core/interfaces.go`; platform-specific code lives behind `//go:build windows` tags.
+Code is plain Go with no CGO for the main binary. Everything is wired through the interfaces in `internal/core/interfaces.go`; platform-specific code lives behind `//go:build windows` and `//go:build darwin` tags.
 
 
 
 ### Known limitations
 
-- **Windows x64 only** for the virtual NIC. The transport, signaling and mesh code are portable; macOS (`utun`) / Linux (TUN) backends are planned on separate branches.
+- **macOS utun on this branch (`macos-dev`).** Real NIC mode uses utun and needs `sudo`; `-dry-run` does not. `255.255.255.255` limited broadcast is best-effort routing into utun and is not equivalent to the WinTun interface metric. This branch does not ship `sendto_redirect` or a Network Extension. Games that only discover rooms via limited broadcast may still miss the room on Mac. Linux TUN is still planned. The transport, signaling and mesh code stay portable.
 - **IPv6 mandatory.** If your ISP is IPv4-only you need a different tool. `v6lan probe` tells you in one command.
 - The firewall provider is a **stub** — it will not add Windows Firewall rules or set the adapter to *Private*. If inbound UDP is blocked, run as admin: `Set-NetConnectionProfile -InterfaceAlias "v6lan" -NetworkCategory Private`.
 - `StartCoordinator` (host-run HTTP signaling) is not implemented; rooms bootstrap via `v6e://` codes and PEX. `internal/relay` (user-space port-forward fallback without admin) is a placeholder.
