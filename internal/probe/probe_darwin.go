@@ -104,14 +104,19 @@ func (p *DarwinProbe) InspectLocal(ctx context.Context, bindPort uint16) (core.S
 
 // DetectConflicts flags an active utun (one that has an IPv4 address) and any
 // interface addressed in 198.18.0.0/15. macOS keeps several address-less utun
-// interfaces up; those are not conflicts. It does not require root.
+// interfaces up; those are not conflicts. The utun this process creates is
+// named utunN and addressed in 10.66.0.0/16, so that prefix is not a
+// third-party proxy. It does not require root.
 func (p *DarwinProbe) DetectConflicts(_ context.Context) (core.ConflictReport, error) {
-	var cr core.ConflictReport
 	addrs, err := hostAddrs()
 	if err != nil {
-		return cr, err
+		return core.ConflictReport{}, err
 	}
+	return conflictsFromHostAddrs(addrs), nil
+}
 
+func conflictsFromHostAddrs(addrs []hostAddr) core.ConflictReport {
+	var cr core.ConflictReport
 	type iface struct {
 		name  string
 		index int
@@ -147,7 +152,11 @@ func (p *DarwinProbe) DetectConflicts(_ context.Context) (core.ConflictReport, e
 	for _, name := range order {
 		info := byName[name]
 		// Fake-ip is a conflict on any interface. A utun counts only when a
-		// tunnel has actually been given an IPv4 address.
+		// tunnel has actually been given an IPv4 address. Our own virtual NIC
+		// is one of those utuns; its address lives in the room subnet.
+		if isOwnVirtualLAN(info.ipv4) {
+			continue
+		}
 		if !info.fake && !(info.utun && info.ipv4 != "") {
 			continue
 		}
@@ -164,7 +173,15 @@ func (p *DarwinProbe) DetectConflicts(_ context.Context) (core.ConflictReport, e
 		})
 		cr.Recommendations = append(cr.Recommendations, darwinConflictRecommendation(info.name, info.ipv4, info.utun, info.fake))
 	}
-	return cr, nil
+	return cr
+}
+
+// isOwnVirtualLAN reports whether ipv4 belongs to the utun this process
+// installs. The kernel names that interface utunN, so the room subnet is the
+// only stable way to tell it apart from a proxy TUN.
+func isOwnVirtualLAN(ipv4 string) bool {
+	ip, err := netip.ParseAddr(ipv4)
+	return err == nil && core.DefaultSubnet.Contains(ip)
 }
 
 // ResolveAAAA queries AAAA records directly against bypassDNS (e.g. 2400:3200::1) over UDP6,
