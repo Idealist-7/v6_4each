@@ -100,6 +100,12 @@ func (s *Server) routes() {
 			_, _ = w.Write(data)
 			return
 		}
+		if r.URL.Path == "/favicon.ico" {
+			data, _ := fs.ReadFile(sub, "logo.svg")
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write(data)
+			return
+		}
 		if len(r.URL.Path) > 8 && r.URL.Path[:8] == "/assets/" {
 			r.URL.Path = r.URL.Path[7:]
 			fileSrv.ServeHTTP(w, r)

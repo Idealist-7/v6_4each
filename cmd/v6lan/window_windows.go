@@ -93,15 +93,16 @@ type dwmMargins struct {
 // DesktopWindow hosts an embedded zero-CGo WebView2 view inside a frameless,
 // Windows 11 rounded-corner native Win32 window with zero browser chrome.
 type DesktopWindow struct {
-	mu           sync.Mutex
-	wv           webview2.WebView
-	hwnd         uintptr
-	origWndProc  uintptr
-	hIcon        uintptr
-	closing      atomic.Bool
-	ready        chan bool
-	done         chan struct{}
-	hideToTray   bool
+	mu          sync.Mutex
+	wv          webview2.WebView
+	hwnd        uintptr
+	origWndProc uintptr
+	hIconSmall  uintptr
+	hIconBig    uintptr
+	closing     atomic.Bool
+	ready       chan bool
+	done        chan struct{}
+	hideToTray  bool
 }
 
 var (
@@ -240,13 +241,18 @@ func (dw *DesktopWindow) run(url string, onFatalClose func()) {
 	// Cleanup after message loop exits
 	wv.Destroy()
 	dw.mu.Lock()
-	hIcon := dw.hIcon
-	dw.hIcon = 0
+	hSmall := dw.hIconSmall
+	hBig := dw.hIconBig
+	dw.hIconSmall = 0
+	dw.hIconBig = 0
 	dw.wv = nil
 	dw.hwnd = 0
 	dw.mu.Unlock()
-	if hIcon != 0 {
-		_, _, _ = procDestroyIcon.Call(hIcon)
+	if hSmall != 0 {
+		_, _, _ = procDestroyIcon.Call(hSmall)
+	}
+	if hBig != 0 && hBig != hSmall {
+		_, _, _ = procDestroyIcon.Call(hBig)
 	}
 	activeDesktopWinMu.Lock()
 	if activeDesktopWin == dw {
@@ -274,13 +280,18 @@ func (dw *DesktopWindow) applyFramelessChrome(hwnd uintptr) {
 	dw.origWndProc = orig
 	dw.mu.Unlock()
 
-	// Set custom taskbar / alt-tab shield icon.
-	if hIcon := createTrayShieldIcon(); hIcon != 0 {
-		dw.mu.Lock()
-		dw.hIcon = hIcon
-		dw.mu.Unlock()
-		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hIcon)
-		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hIcon)
+	// Set DPI-matched C2 application icons for taskbar, Alt-Tab, and window chrome.
+	hSmall := loadSmallAppIcon()
+	hBig := loadBigAppIcon()
+	dw.mu.Lock()
+	dw.hIconSmall = hSmall
+	dw.hIconBig = hBig
+	dw.mu.Unlock()
+	if hSmall != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSmall)
+	}
+	if hBig != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
 	}
 
 	// Enable Windows 11 native rounded corners and subtle DWM drop shadow.

@@ -30,3 +30,23 @@ func TestSingleInstanceMutexGuard(t *testing.T) {
 	}
 	guard3.Release()
 }
+
+func TestLoadAppIconsWindows(t *testing.T) {
+	hSmall := loadSmallAppIcon()
+	if hSmall == 0 {
+		t.Fatal("expected non-zero small app HICON")
+	}
+	defer procDestroyIcon.Call(hSmall)
+
+	hBig := loadBigAppIcon()
+	if hBig == 0 {
+		t.Fatal("expected non-zero big app HICON")
+	}
+	defer procDestroyIcon.Call(hBig)
+
+	hFallback := createIconFromEmbeddedICO(24)
+	if hFallback == 0 {
+		t.Fatal("expected non-zero embedded ICO fallback HICON")
+	}
+	defer procDestroyIcon.Call(hFallback)
+}

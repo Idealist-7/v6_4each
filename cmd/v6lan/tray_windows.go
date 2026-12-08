@@ -15,32 +15,27 @@ import (
 var (
 	user32Tray  = windows.NewLazySystemDLL("user32.dll")
 	shell32Tray = windows.NewLazySystemDLL("shell32.dll")
-	gdi32Tray   = windows.NewLazySystemDLL("gdi32.dll")
 	kernel32Mod = windows.NewLazySystemDLL("kernel32.dll")
 
-	procGetModuleHandleW        = kernel32Mod.NewProc("GetModuleHandleW")
-	procRegisterClassExW        = user32Tray.NewProc("RegisterClassExW")
-	procCreateWindowExW         = user32Tray.NewProc("CreateWindowExW")
-	procDestroyWindow           = user32Tray.NewProc("DestroyWindow")
-	procDefWindowProcW          = user32Tray.NewProc("DefWindowProcW")
-	procGetMessageW             = user32Tray.NewProc("GetMessageW")
-	procTranslateMessage        = user32Tray.NewProc("TranslateMessage")
-	procDispatchMessageW        = user32Tray.NewProc("DispatchMessageW")
-	procPostMessageW            = user32Tray.NewProc("PostMessageW")
-	procPostQuitMessage         = user32Tray.NewProc("PostQuitMessage")
-	procRegisterWindowMessageW  = user32Tray.NewProc("RegisterWindowMessageW")
-	procSetForegroundWindow     = user32Tray.NewProc("SetForegroundWindow")
-	procGetCursorPos            = user32Tray.NewProc("GetCursorPos")
-	procCreatePopupMenu         = user32Tray.NewProc("CreatePopupMenu")
-	procAppendMenuW             = user32Tray.NewProc("AppendMenuW")
-	procTrackPopupMenu          = user32Tray.NewProc("TrackPopupMenu")
-	procDestroyMenu             = user32Tray.NewProc("DestroyMenu")
-	procCreateIconIndirect      = user32Tray.NewProc("CreateIconIndirect")
-	procDestroyIcon             = user32Tray.NewProc("DestroyIcon")
-	procShellNotifyIconW        = shell32Tray.NewProc("Shell_NotifyIconW")
-	procCreateDIBSection        = gdi32Tray.NewProc("CreateDIBSection")
-	procCreateBitmap            = gdi32Tray.NewProc("CreateBitmap")
-	procDeleteObject            = gdi32Tray.NewProc("DeleteObject")
+	procGetModuleHandleW       = kernel32Mod.NewProc("GetModuleHandleW")
+	procRegisterClassExW       = user32Tray.NewProc("RegisterClassExW")
+	procCreateWindowExW        = user32Tray.NewProc("CreateWindowExW")
+	procDestroyWindow          = user32Tray.NewProc("DestroyWindow")
+	procDefWindowProcW         = user32Tray.NewProc("DefWindowProcW")
+	procGetMessageW            = user32Tray.NewProc("GetMessageW")
+	procTranslateMessage       = user32Tray.NewProc("TranslateMessage")
+	procDispatchMessageW       = user32Tray.NewProc("DispatchMessageW")
+	procPostMessageW           = user32Tray.NewProc("PostMessageW")
+	procPostQuitMessage        = user32Tray.NewProc("PostQuitMessage")
+	procRegisterWindowMessageW = user32Tray.NewProc("RegisterWindowMessageW")
+	procSetForegroundWindow    = user32Tray.NewProc("SetForegroundWindow")
+	procGetCursorPos           = user32Tray.NewProc("GetCursorPos")
+	procCreatePopupMenu        = user32Tray.NewProc("CreatePopupMenu")
+	procAppendMenuW            = user32Tray.NewProc("AppendMenuW")
+	procTrackPopupMenu         = user32Tray.NewProc("TrackPopupMenu")
+	procDestroyMenu            = user32Tray.NewProc("DestroyMenu")
+	procDestroyIcon            = user32Tray.NewProc("DestroyIcon")
+	procShellNotifyIconW       = shell32Tray.NewProc("Shell_NotifyIconW")
 )
 
 const (
@@ -214,7 +209,7 @@ func (tr *WindowsTray) run() {
 		return
 	}
 
-	hIcon := createTrayShieldIcon()
+	hIcon := loadSmallAppIcon()
 	tr.mu.Lock()
 	tr.hwnd = hwnd
 	tr.hIcon = hIcon
@@ -405,62 +400,4 @@ func trayWindowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
-}
-
-// createTrayShieldIcon builds a crisp 16x16 indigo+emerald mesh icon in memory (zero external .ico dependency).
-func createTrayShieldIcon() uintptr {
-	const size = 16
-	bi := bitmapInfoHeader{
-		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
-		BiWidth:       size,
-		BiHeight:      -size, // top-down DIB
-		BiPlanes:      1,
-		BiBitCount:    32,
-		BiCompression: biRGB,
-	}
-	var bits unsafe.Pointer
-	hColor, _, _ := procCreateDIBSection.Call(0, uintptr(unsafe.Pointer(&bi)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	if hColor == 0 || bits == nil {
-		return 0
-	}
-	defer procDeleteObject.Call(hColor)
-
-	pixels := unsafe.Slice((*uint32)(bits), size*size)
-	// BGRA format: rounded indigo badge (#5B5CE6) with bright emerald mesh core (#10B981) and white nodes.
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			dx := float64(x) - 7.5
-			dy := float64(y) - 7.5
-			r2 := dx*dx + dy*dy
-			var px uint32
-			if r2 <= 56.0 {
-				// Indigo gradient outer disc
-				px = 0xFF5B5CE6
-				if r2 <= 22.0 {
-					px = 0xFF10B981 // emerald core
-				}
-				// Crisp white triangle mesh vertices inside
-				if (x >= 7 && x <= 8 && y >= 3 && y <= 5) ||
-					(x >= 4 && x <= 5 && y >= 10 && y <= 11) ||
-					(x >= 10 && x <= 11 && y >= 10 && y <= 11) {
-					px = 0xFFFFFFFF
-				}
-			}
-			pixels[y*size+x] = px
-		}
-	}
-
-	hMask, _, _ := procCreateBitmap.Call(size, size, 1, 1, 0)
-	if hMask == 0 {
-		return 0
-	}
-	defer procDeleteObject.Call(hMask)
-
-	ii := iconInfo{
-		FIcon:    1,
-		HbmMask:  hMask,
-		HbmColor: hColor,
-	}
-	hIcon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))
-	return hIcon
 }
