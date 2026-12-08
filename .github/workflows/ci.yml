@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - windows-dev
+      - macos
+  pull_request:
+    branches:
+      - main
+      - windows-dev
+      - macos
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (vet / race test / build)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run unit tests with race detector
+        run: |
+          go test -timeout 300s -count=1 -race ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows GUI executable
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $outExe = Join-Path $env:RUNNER_TEMP "v6lan-ci.exe"
+          go build -trimpath -ldflags="-s -w -H windowsgui" -o $outExe ./cmd/v6lan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item $outExe | Select-Object Name, Length
+
+  macos:
+    name: macOS (vet / race test / arm64+amd64 build)
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet and unit tests
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -timeout 300s -count=1 -race ./...
+
+      - name: Build macOS arm64 and amd64 binaries
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          for arch in arm64 amd64; do
+            GOOS=darwin GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "/tmp/v6lan-darwin-${arch}" ./cmd/v6lan
+            file "/tmp/v6lan-darwin-${arch}"
+          done
+
+  linux-check:
+    name: Linux (vet / test / cross-compile check)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet, tests, and Linux build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -timeout 300s -count=1 ./...
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/v6lan-linux-amd64 ./cmd/v6lan

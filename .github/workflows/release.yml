@@ -1,0 +1,256 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.9.0); updates existing Release or creates a new one'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark Release as pre-release'
+        required: false
+        type: boolean
+        default: false
+      target_ref:
+        description: 'Branch or commit SHA for creating a new tag on manual run (optional)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Resolve release metadata
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+      target_ref: ${{ steps.resolve.outputs.target_ref }}
+    steps:
+      - name: Resolve version tag and checkout ref
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_TARGET_REF: ${{ inputs.target_ref }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            CHECKOUT_REF="${GITHUB_REF}"
+            TARGET_REF="${GITHUB_SHA}"
+            if printf '%s' "${TAG}" | grep -qiE -- '-(alpha|beta|rc|pre|dev)'; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          else
+            TAG="$(printf '%s' "${INPUT_TAG}" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if ! printf '%s' "${TAG}" | grep -qE '^v[0-9A-Za-z._-]+$'; then
+              echo "::error::Invalid tag '${TAG}'. Expected a tag starting with 'v' (e.g. v0.9.0)." >&2
+              exit 1
+            fi
+            case "${TAG}" in
+              *..*)
+                echo "::error::Invalid tag '${TAG}': '..' is not allowed." >&2
+                exit 1
+                ;;
+            esac
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
+            TARGET_TRIMMED="$(printf '%s' "${INPUT_TARGET_REF}" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -n "${TARGET_TRIMMED}" ]; then
+              CHECKOUT_REF="${TARGET_TRIMMED}"
+              TARGET_REF="${TARGET_TRIMMED}"
+            else
+              CHECKOUT_REF="${GITHUB_REF}"
+              TARGET_REF="${GITHUB_SHA}"
+            fi
+          fi
+
+          echo "Resolved TAG=${TAG}, PRERELEASE=${PRERELEASE}, CHECKOUT_REF=${CHECKOUT_REF}, TARGET_REF=${TARGET_REF}"
+          {
+            echo "tag=${TAG}"
+            echo "prerelease=${PRERELEASE}"
+            echo "checkout_ref=${CHECKOUT_REF}"
+            echo "target_ref=${TARGET_REF}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build-windows:
+    name: Build & verify Windows x64
+    needs: meta
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet and unit tests
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -timeout 300s -count=1 -race ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package and verify Windows zip
+        env:
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          & .\scripts\package.ps1 -Version $env:RELEASE_TAG -OutputDir dist -SkipTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist/v6lan-*-win64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: Build & verify macOS (arm64 / amd64)
+    needs: meta
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet and unit tests
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -timeout 300s -count=1 -race ./...
+
+      - name: Package and verify macOS tarballs
+        env:
+          CGO_ENABLED: "0"
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          for arch in arm64 amd64; do
+            stage="${RUNNER_TEMP}/v6lan-macos-${arch}"
+            verify="${RUNNER_TEMP}/verify-macos-${arch}"
+            rm -rf "${stage}" "${verify}"
+            mkdir -p "${stage}" "${verify}"
+
+            GOOS=darwin GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${stage}/v6lan" ./cmd/v6lan
+            chmod +x "${stage}/v6lan"
+            cp README.md LICENSE "${stage}/"
+            file "${stage}/v6lan"
+
+            tarball="dist/v6lan-${RELEASE_TAG}-darwin-${arch}.tar.gz"
+            tar -C "${stage}" -czf "${tarball}" v6lan README.md LICENSE
+
+            # Verify unpacked archive integrity
+            tar -xzf "${tarball}" -C "${verify}"
+            for req in v6lan README.md LICENSE; do
+              test -f "${verify}/${req}"
+            done
+            test -x "${verify}/v6lan"
+            expected_hash="$(shasum -a 256 "${stage}/v6lan" | awk '{print $1}')"
+            actual_hash="$(shasum -a 256 "${verify}/v6lan" | awk '{print $1}')"
+            if [ "${expected_hash}" != "${actual_hash}" ]; then
+              echo "::error::Checksum mismatch for darwin/${arch} binary after unpack" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: dist/v6lan-*-darwin-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum v6lan-* | LC_ALL=C sort > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          TARGET_REF: ${{ needs.meta.outputs.target_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in release-assets/." >&2
+            exit 1
+          fi
+
+          # Preserve Web UI release title/body when the Release already exists.
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; uploading assets with --clobber."
+            gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
+          else
+            echo "Creating Release ${RELEASE_TAG}..."
+            create_args=("${RELEASE_TAG}" --title "${RELEASE_TAG}" --generate-notes)
+            if [ "${PRERELEASE}" = "true" ]; then
+              create_args+=(--prerelease)
+            fi
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ] && ! gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              create_args+=(--target "${TARGET_REF}")
+            fi
+            gh release create "${create_args[@]}" "${assets[@]}"
+          fi
