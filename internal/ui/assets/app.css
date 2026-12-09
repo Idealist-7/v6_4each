@@ -1549,6 +1549,7 @@ html[data-theme="light"] .menu-row:hover { background: rgba(15, 23, 42, 0.035); 
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.28));
   transition: transform 0.34s var(--ease-bounce);
 }
+html[data-theme="light"] .about-icon-box { filter: drop-shadow(0 10px 24px rgba(15, 23, 42, 0.12)); }
 .about-icon-box:hover { transform: scale(1.06) rotate(-3deg); }
 .about-logo-img { width: 86px; height: 86px; display: block; user-select: none; }
 .about-name {
@@ -1609,8 +1610,15 @@ html[data-theme="light"] .menu-row:hover { background: rgba(15, 23, 42, 0.035); 
   inset: 0;
   z-index: 60;
   pointer-events: none;
+  overflow: hidden;
+  visibility: hidden;
+  transition: visibility 0s linear 0.40s;
 }
-.drawer-layer.open { pointer-events: auto; }
+.drawer-layer.open {
+  pointer-events: auto;
+  visibility: visible;
+  transition: visibility 0s linear 0s;
+}
 
 .drawer-scrim {
   position: absolute;
@@ -1619,6 +1627,7 @@ html[data-theme="light"] .menu-row:hover { background: rgba(15, 23, 42, 0.035); 
   opacity: 0;
   transition: opacity 0.34s var(--ease-out);
 }
+html[data-theme="light"] .drawer-scrim { background: rgba(15, 23, 42, 0.24); }
 .drawer-layer.open .drawer-scrim { opacity: 1; }
 
 .drawer-panel {
@@ -1629,14 +1638,23 @@ html[data-theme="light"] .menu-row:hover { background: rgba(15, 23, 42, 0.035); 
   width: min(420px, 92%);
   background: var(--sidebar);
   border-left: 1px solid var(--hairline);
-  box-shadow: -20px 0 56px rgba(0, 0, 0, 0.48);
+  box-shadow: -20px 0 56px rgba(0, 0, 0, 0);
   display: flex;
   flex-direction: column;
-  transform: translateX(104%);
-  transition: transform 0.40s var(--ease-spring);
+  transform: translateX(calc(100% + 2px));
+  transition: transform 0.40s var(--ease-spring), box-shadow 0.32s var(--ease-out);
   will-change: transform;
 }
-.drawer-layer.open .drawer-panel { transform: translateX(0); }
+.drawer-layer.open .drawer-panel {
+  transform: translateX(0);
+  box-shadow: -20px 0 56px rgba(0, 0, 0, 0.48);
+}
+html[data-theme="light"] .drawer-panel {
+  box-shadow: -16px 0 44px rgba(15, 23, 42, 0);
+}
+html[data-theme="light"] .drawer-layer.open .drawer-panel {
+  box-shadow: -16px 0 44px rgba(15, 23, 42, 0.14);
+}
 
 .drawer-head {
   height: 62px;
@@ -1804,6 +1822,7 @@ html[data-theme="light"] .menu-row:hover { background: rgba(15, 23, 42, 0.035); 
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
   animation: paneEnter 0.28s var(--ease-spring);
 }
+html[data-theme="light"] .toast { box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12); }
 .toast.ok { border-left: 3px solid var(--green); }
 .toast.warn { border-left: 3px solid var(--amber); }
 .toast.err { border-left: 3px solid var(--rose); }
