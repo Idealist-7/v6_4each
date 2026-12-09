@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -122,9 +123,33 @@ func webview2DataDir() string {
 	return p
 }
 
+func appendBrowserArgFlag(cur, flag string) string {
+	for _, tok := range strings.Fields(cur) {
+		if tok == flag {
+			return strings.TrimSpace(cur)
+		}
+	}
+	trimmed := strings.TrimSpace(cur)
+	if trimmed == "" {
+		return flag
+	}
+	return trimmed + " " + flag
+}
+
+func ensureWebView2NoProxyEnv() {
+	// Ensure embedded WebView2 always talks directly to 127.0.0.1 and never hits
+	// Windows system proxy / PAC / Clash/v2rayN errors (ERR_PROXY_CONNECTION_FAILED).
+	cur := os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+	next := appendBrowserArgFlag(cur, "--no-proxy-server")
+	if next != cur {
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", next)
+	}
+}
+
 // StartDesktopWindow initializes a frameless native WebView2 window on a dedicated OS thread.
 // Returns (win, true) when WebView2 starts cleanly, or (nil, false) if WebView2 runtime is unavailable.
 func StartDesktopWindow(url string, hideToTray bool, onFatalClose func()) (*DesktopWindow, bool) {
+	ensureWebView2NoProxyEnv()
 	dw := &DesktopWindow{
 		ready:      make(chan bool, 1),
 		done:       make(chan struct{}),
@@ -148,6 +173,7 @@ func (dw *DesktopWindow) run(url string, onFatalClose func()) {
 	defer runtime.UnlockOSThread()
 	defer close(dw.done)
 
+	ensureWebView2NoProxyEnv()
 	wv := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
 		AutoFocus: true,

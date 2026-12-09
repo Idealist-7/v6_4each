@@ -81,6 +81,7 @@ func (windowsPlatform) OpenAppWindow(url string) {
 				"--window-size=1220,800",
 				"--no-first-run",
 				"--no-default-browser-check",
+				"--no-proxy-server",
 				"--user-data-dir="+profileDir,
 			)
 			_ = cmd.Start()

@@ -50,3 +50,15 @@ func TestLoadAppIconsWindows(t *testing.T) {
 	}
 	defer procDestroyIcon.Call(hFallback)
 }
+
+func TestAppendBrowserArgFlag(t *testing.T) {
+	if got := appendBrowserArgFlag("", "--no-proxy-server"); got != "--no-proxy-server" {
+		t.Fatalf("empty env gave %q", got)
+	}
+	if got := appendBrowserArgFlag("--disable-gpu", "--no-proxy-server"); got != "--disable-gpu --no-proxy-server" {
+		t.Fatalf("append gave %q", got)
+	}
+	if got := appendBrowserArgFlag("--no-proxy-server --disable-gpu", "--no-proxy-server"); got != "--no-proxy-server --disable-gpu" {
+		t.Fatalf("duplicate flag mutated env: %q", got)
+	}
+}
