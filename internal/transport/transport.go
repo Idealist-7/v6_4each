@@ -97,6 +97,7 @@ type peerSession struct {
 	punchSent           uint64
 	punchAcked          uint64
 	directConfirmed     bool
+	loggedOneWayWarn    bool
 	vipConflict         bool
 	suggestedVIP        string
 	conflictReason      string
@@ -467,6 +468,7 @@ func (t *PureIPv6Transport) Start(ctx context.Context, localStableV6 netip.Addr,
 		s.reasm = NewReassembler()
 		s.routeMode = core.RouteUnknown
 		s.directConfirmed = false
+		s.loggedOneWayWarn = false
 		s.relayViaID = ""
 		s.relayPath = nil
 		s.relayHops = 0
@@ -849,6 +851,7 @@ func (t *PureIPv6Transport) TriggerPunch(peerID string) error {
 	now := time.Now()
 	s.punchStartedAt = now
 	s.directConfirmed = false
+	s.loggedOneWayWarn = false
 	s.bypassed = false
 	s.degradedSince = time.Time{}
 	if s.routeMode == core.RouteUnreachable {
@@ -1506,6 +1509,7 @@ func (t *PureIPv6Transport) applyFrameTransitionLocked(sess *peerSession, remote
 	notifyChange := false
 	if bidirProof && !sess.directConfirmed {
 		sess.directConfirmed = true
+		sess.loggedOneWayWarn = false
 	}
 	if !viaRelay && remoteAP.IsValid() && remoteAP != sess.endpoint && !t.shouldIgnoreRoamToV6Locked(sess, remoteAP, now) {
 		wasV6 := sess.endpoint.IsValid() && sess.endpoint.Addr().Is6()
@@ -2181,10 +2185,26 @@ func (t *PureIPv6Transport) tickMaintenance(now time.Time) {
 				} else {
 					s.routeMode = core.RouteUnreachable
 					s.directConfirmed = false
-					t.log.Warn("punch circuit breaker tripped (120s); halting probes to avoid scanner behavior", "peer", s.desc.PeerID)
+					t.log.Warn("punch circuit breaker tripped (120s); halting probes to avoid scanner behavior",
+						"peer", s.desc.PeerID,
+						"endpoint", s.endpoint.String(),
+						"rx_pkts", s.rxPkts.Load(),
+						"tx_pkts", s.txPkts.Load(),
+						"one_way_rx", !s.lastDirectSeenTime().IsZero(),
+					)
 					notify = true
 				}
 				continue
+			}
+			if !s.directConfirmed && !s.loggedOneWayWarn && !s.lastDirectSeenTime().IsZero() && elapsed >= 2*time.Second {
+				s.loggedOneWayWarn = true
+				t.log.Warn("asymmetric one-way direct path detected; peer packets arrive but ACKs never return",
+					"peer", s.desc.PeerID,
+					"endpoint", s.endpoint.String(),
+					"rx_pkts", s.rxPkts.Load(),
+					"tx_pkts", s.txPkts.Load(),
+				)
+				notify = true
 			}
 			fbThresh := relayFallbackThresh
 			if !directCapable {
