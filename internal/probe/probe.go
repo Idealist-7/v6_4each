@@ -595,35 +595,29 @@ func (p *WindowsProbe) probeSTUN(ctx context.Context, stableV6 netip.Addr, port 
 		_, _ = rand.Read(rb[:])
 		port = uint16(32768 + uint32(binary.BigEndian.Uint16(rb[:]))%(59999-32768+1))
 	}
-	la := &net.UDPAddr{IP: net.ParseIP(stableV6.String()), Port: int(port)}
-	c, err := net.ListenUDP("udp6", la)
-	if err != nil {
-		// Fall back to ephemeral port if port is already bound by running transport.
-		la.Port = 0
-		c, err = net.ListenUDP("udp6", la)
-		if err != nil {
-			return "", false, false
-		}
-		port = uint16(c.LocalAddr().(*net.UDPAddr).Port)
-	}
-	defer c.Close()
 
+	// Probe with a connected 5-tuple DialUDP socket per target so stateful Windows Firewall
+	// and Hyper-V filters pass STUN replies cleanly before transport firewall rules are created.
 	targets := []*net.UDPAddr{
 		{IP: net.ParseIP(defaultSTUNHost), Port: 3478},
+		{IP: net.ParseIP(defaultSTUNHost), Port: 443},
 	}
 	for _, ra := range targets {
-		if mapped, preserved, ok := stunRequestOnce(c, ra, stableV6, port, 1500*time.Millisecond); ok {
+		if ctx.Err() != nil {
+			return "", false, false
+		}
+		if mapped, preserved, ok := dialSTUNOnce(stableV6, port, ra, 1500*time.Millisecond); ok {
 			return mapped, preserved, true
 		}
 	}
 
-	// If overseas Cloudflare STUN timed out or was UDP-3478 throttled (common on high-RTT links),
-	// try alternate STUN servers resolved via domestic IPv6 DNS using the same bound local socket.
+	// If Cloudflare literal UDP/3478 and UDP/443 both fail (e.g. carrier filtering),
+	// try alternate IPv6 STUN servers resolved via domestic bypass DNS (preferring UDP/443).
 	altHosts := []struct {
 		host string
 		port int
 	}{
-		{"stun.miwifi.com", 3478},
+		{"stun.nextcloud.com", 443},
 		{"stun.l.google.com", 19302},
 	}
 	for _, ah := range altHosts {
@@ -641,7 +635,7 @@ func (p *WindowsProbe) probeSTUN(ctx context.Context, stableV6 netip.Addr, port 
 				continue
 			}
 			ra := &net.UDPAddr{IP: net.ParseIP(ip.String()), Port: ah.port}
-			if mapped, preserved, ok := stunRequestOnce(c, ra, stableV6, port, 1400*time.Millisecond); ok {
+			if mapped, preserved, ok := dialSTUNOnce(stableV6, port, ra, 1400*time.Millisecond); ok {
 				return mapped, preserved, true
 			}
 			break
@@ -650,18 +644,32 @@ func (p *WindowsProbe) probeSTUN(ctx context.Context, stableV6 netip.Addr, port 
 	return "", false, false
 }
 
-func stunRequestOnce(c *net.UDPConn, ra *net.UDPAddr, localV6 netip.Addr, localPort uint16, timeout time.Duration) (string, bool, bool) {
+func dialSTUNOnce(stableV6 netip.Addr, port uint16, ra *net.UDPAddr, timeout time.Duration) (string, bool, bool) {
+	la := &net.UDPAddr{IP: net.ParseIP(stableV6.String()), Port: int(port)}
+	localPort := port
+	c, err := net.DialUDP("udp6", la, ra)
+	if err != nil {
+		// Fall back to ephemeral port if port is already bound by running transport.
+		la.Port = 0
+		c, err = net.DialUDP("udp6", la, ra)
+		if err != nil {
+			return "", false, false
+		}
+		localPort = uint16(c.LocalAddr().(*net.UDPAddr).Port)
+	}
+	defer c.Close()
+
 	req := make([]byte, 20)
 	binary.BigEndian.PutUint16(req[0:2], 0x0001)
 	binary.BigEndian.PutUint32(req[4:8], 0x2112A442)
 	_, _ = rand.Read(req[8:20])
-	if _, err := c.WriteToUDP(req, ra); err != nil {
+	if _, err := c.Write(req); err != nil {
 		return "", false, false
 	}
 	_ = c.SetReadDeadline(time.Now().Add(timeout))
 	buf := make([]byte, 512)
 	for {
-		n, _, err := c.ReadFromUDP(buf)
+		n, err := c.Read(buf)
 		if err != nil {
 			return "", false, false
 		}
@@ -669,7 +677,7 @@ func stunRequestOnce(c *net.UDPConn, ra *net.UDPAddr, localV6 netip.Addr, localP
 			continue
 		}
 		if mapped, xport, ok := parseSTUNMappedAddress(buf[:n], req[4:20]); ok {
-			preserved := mapped == localV6 && xport == localPort
+			preserved := mapped == stableV6 && xport == localPort
 			return netip.AddrPortFrom(mapped, xport).String(), preserved, true
 		}
 		return "", false, false
