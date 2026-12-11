@@ -695,12 +695,16 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 		if rep.OutboundOK {
 			rttText = "国内直连 RTT " + strconv.FormatFloat(rep.OutboundRTTMs, 'f', 1, 64) + " ms"
 		}
+		detail := rep.StableV6
+		if rep.TempV6 != "" && rep.TempV6 != rep.StableV6 {
+			detail += "（浏览器/测速站常用临时出口: " + rep.TempV6 + "）"
+		}
 		items = append(items, preflightItem{
 			ID:      "ipv6",
 			Name:    "本机全局 IPv6 与线路",
 			Level:   "ok",
 			Summary: rep.CarrierHint + " · " + rttText,
-			Detail:  rep.StableV6,
+			Detail:  detail,
 		})
 	} else if rep.LANOnlyCapable && len(rep.LANAddrs) > 0 {
 		items = append(items, preflightItem{

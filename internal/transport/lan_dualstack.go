@@ -178,6 +178,10 @@ func (t *PureIPv6Transport) computePeerDiagLocked(s *peerSession, now time.Time)
 			return transportKind, "lan_ap_isolation",
 				"同局域网直连超时，可能被路由器或手机热点「AP 客户端隔离」拦截；请关闭 AP 隔离或接入外网队友中继"
 		}
+		if !s.directConfirmed && !s.lastDirectSeenTime().IsZero() && !s.punchStartedAt.IsZero() && now.Sub(s.punchStartedAt) >= 2*time.Second {
+			return transportKind, "asymmetric_direct_oneway",
+				"已收到对方直连包，但本机回包未到达对方（对方入站可能被防火墙 / Hyper-V / 运营商阻断，或所选 IPv6 地址不可回程）"
+		}
 		return transportKind, "", ""
 	}
 }

@@ -554,6 +554,7 @@
     }
     if (dc === "same_carrier_pool_isolation") return { text: "同池隔离", cls: "warn" };
     if (dc === "lan_ap_isolation") return { text: "AP 隔离", cls: "warn" };
+    if (dc === "asymmetric_direct_oneway") return { text: "单向受阻", cls: "warn" };
     if (m === "unreachable") return { text: "离线", cls: "" };
     return { text: "连接中", cls: "" };
   }
@@ -700,7 +701,7 @@
           <div><span class="hm-k">收发</span><b>${esc(fmtBytes(tel.rx_bytes))} / ${esc(fmtBytes(tel.tx_bytes))}</b></div>
         </div>
         ${tel.vip_conflict ? `<div class="pc-note">VIP 冲突 · 建议改为 <b class="mono">${esc(tel.suggested_vip || "待分配")}</b></div>` : ""}
-        ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" ? " warn" : ""}">${esc(tel.diag_hint)}</div>` : ""}
+        ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" || tel.diag_code === "asymmetric_direct_oneway" ? " warn" : ""}">${esc(tel.diag_hint)}</div>` : ""}
         ${pt ? `<div class="pc-note">${esc(pt.verdict)}</div>` : ""}
         <div class="pc-acts">
           <button class="pill-btn ghost xs" data-act="ping" data-id="${esc(p.id)}">测速</button>
@@ -835,7 +836,7 @@
       <div>模式: <b>${esc(n.route_mode || "-")}</b> · 跳数: <b>${esc(n.relay_hops || 0)}</b></div>
       <div class="mono">路径: ${esc(pathText)}</div>
       <div class="mono">RTT: ${n.rtt_ms > 0 ? n.rtt_ms.toFixed(1) + " ms" : "-"} · 丢包: ${Number(n.loss_pct || 0).toFixed(0)}%</div>
-      ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" ? " warn" : ""}" style="margin-top:6px">${esc(tel.diag_hint)}</div>` : ""}
+      ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" || tel.diag_code === "asymmetric_direct_oneway" ? " warn" : ""}" style="margin-top:6px">${esc(tel.diag_hint)}</div>` : ""}
     `;
   }
 
@@ -980,7 +981,11 @@
       ? "同局域网单出口"
       : (probe.carrier_pool || probe.carrier_hint || (probe.lan_only_capable ? "局域网内网" : "IPv6 网络"));
     $("heroStableV6").textContent = probe.stable_v6 || (lanPrimary ? `LAN ${lanPrimary}` : "未检测到");
-    $("heroStableV6").title = probe.stable_v6 || (lanPrimary ? `局域网内网地址: ${lanPrimary}` : "");
+    let v6Title = probe.stable_v6 || (lanPrimary ? `局域网内网地址: ${lanPrimary}` : "");
+    if (probe.temp_v6 && probe.temp_v6 !== probe.stable_v6) {
+      v6Title += ` · 浏览器临时出口: ${probe.temp_v6}`;
+    }
+    $("heroStableV6").title = v6Title;
 
     const qTag = $("heroQualityTag");
     if (st.lan_only_mode) { qTag.textContent = "局域网单出口"; qTag.className = "micro-pill warn"; }
