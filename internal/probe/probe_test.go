@@ -4,12 +4,14 @@ package probe
 
 import (
 	"context"
+	"encoding/binary"
 	"log/slog"
 	"net/netip"
 	"testing"
 
 	"golang.org/x/sys/windows"
 
+	"v6_4each/internal/core"
 	"v6_4each/internal/obs"
 )
 
@@ -135,5 +137,72 @@ func TestWindowsProbeAllowsHyperVAndKVMGuestVMs(t *testing.T) {
 	gotStage2 := filterAndSortV6CandidatesWithFilter(extOnly, isAlwaysExcludedV6Adapter)
 	if len(gotStage2) != 1 || gotStage2[0].Address.String() != "2409:8a4c:c15:5d51::99" {
 		t.Fatalf("expected external vSwitch fallback to keep vEthernet (External) only, got %+v", gotStage2)
+	}
+}
+
+func TestSelectReachableV6PromotesWorkingCandidate(t *testing.T) {
+	brokenStable := netip.MustParseAddr("2409:8a4c:c15:5d51:bec0:7605:d768:cc1a")
+	workingTemp := netip.MustParseAddr("2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38")
+	cands := []core.V6AddressInfo{
+		{Address: brokenStable, IsStable: true},
+		{Address: workingTemp, IsStable: false},
+	}
+
+	probed := 0
+	selected, res := selectReachableV6Candidate(cands, workingTemp, func(ip netip.Addr) candidateProbeResult {
+		probed++
+		if ip == workingTemp {
+			return candidateProbeResult{outboundOK: true, outboundRTTMs: 42.5, stunOK: true, mappedEP: "[2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38]:40123", portPreserved: true}
+		}
+		return candidateProbeResult{}
+	})
+	if probed != 2 {
+		t.Fatalf("expected 2 probes before promoting working temp candidate, got %d", probed)
+	}
+	if selected.Address != workingTemp || !res.outboundOK || !res.portPreserved {
+		t.Fatalf("expected workingTemp promoted, got selected=%v res=%+v", selected, res)
+	}
+
+	// When the primary stable address already passes outbound + port preservation, do not waste extra probes.
+	probed = 0
+	selected2, _ := selectReachableV6Candidate(cands, workingTemp, func(ip netip.Addr) candidateProbeResult {
+		probed++
+		return candidateProbeResult{outboundOK: true, portPreserved: true}
+	})
+	if probed != 1 || selected2.Address != brokenStable {
+		t.Fatalf("expected short-circuit keeping primary stable with 1 probe, got probed=%d selected=%v", probed, selected2)
+	}
+}
+
+func TestParseSTUNMappedAddressXorAndLegacy(t *testing.T) {
+	wantIP := netip.MustParseAddr("2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38")
+	var wantPort uint16 = 45678
+	magicAndTx := [16]byte{0x21, 0x12, 0xA4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+
+	resp := make([]byte, 20+24)
+	binary.BigEndian.PutUint16(resp[0:2], 0x0101)
+	binary.BigEndian.PutUint16(resp[2:4], 24)
+	copy(resp[4:20], magicAndTx[:])
+	binary.BigEndian.PutUint16(resp[20:22], 0x0020) // XOR-MAPPED-ADDRESS
+	binary.BigEndian.PutUint16(resp[22:24], 20)
+	resp[25] = 0x02
+	binary.BigEndian.PutUint16(resp[26:28], wantPort^0x2112)
+	raw16 := wantIP.As16()
+	for i := 0; i < 16; i++ {
+		resp[28+i] = raw16[i] ^ magicAndTx[i]
+	}
+
+	gotIP, gotPort, ok := parseSTUNMappedAddress(resp, magicAndTx[:])
+	if !ok || gotIP != wantIP || gotPort != wantPort {
+		t.Fatalf("XOR-MAPPED-ADDRESS mismatch: got (%v, %d, ok=%v), want (%v, %d)", gotIP, gotPort, ok, wantIP, wantPort)
+	}
+
+	// Verify legacy MAPPED-ADDRESS (0x0001) fallback
+	binary.BigEndian.PutUint16(resp[20:22], 0x0001)
+	binary.BigEndian.PutUint16(resp[26:28], wantPort)
+	copy(resp[28:44], raw16[:])
+	gotIP, gotPort, ok = parseSTUNMappedAddress(resp, nil)
+	if !ok || gotIP != wantIP || gotPort != wantPort {
+		t.Fatalf("MAPPED-ADDRESS fallback mismatch: got (%v, %d, ok=%v)", gotIP, gotPort, ok)
 	}
 }

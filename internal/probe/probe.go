@@ -3,6 +3,7 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -23,14 +25,40 @@ import (
 )
 
 var (
-	domesticDNSv6   = netip.MustParseAddr("2400:3200::1") // AliDNS IPv6
-	defaultSTUNHost = "2606:4700:49::"                    // Cloudflare STUN IPv6 literal (avoids FlClash DNS hijack)
+	domesticDNSv6          = netip.MustParseAddr("2400:3200::1") // AliDNS IPv6
+	secondaryDomesticDNSv6 = netip.MustParseAddr("2402:4e00::")  // DNSPod IPv6
+	defaultSTUNHost        = "2606:4700:49::"                    // Cloudflare STUN IPv6 literal (avoids FlClash DNS hijack)
 )
 
 // WindowsProbe implements AddressProbe using Win32 winipcfg APIs + explicit-bind IPv6 STUN/DNS.
 type WindowsProbe struct {
-	hub *obs.Hub
-	log *slog.Logger
+	hub               *obs.Hub
+	log               *slog.Logger
+	mu                sync.RWMutex
+	preferredVerified netip.Addr
+}
+
+type candidateProbeResult struct {
+	outboundOK    bool
+	outboundRTTMs float64
+	stunOK        bool
+	mappedEP      string
+	portPreserved bool
+}
+
+func (r candidateProbeResult) rank() int {
+	switch {
+	case r.outboundOK && r.portPreserved:
+		return 4
+	case r.outboundOK && r.stunOK:
+		return 3
+	case r.outboundOK:
+		return 2
+	case r.stunOK:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // NewWindowsProbe creates a Windows IPv6 and conflict auditor.
@@ -90,16 +118,46 @@ func (p *WindowsProbe) InspectLocal(ctx context.Context, bindPort uint16) (core.
 		rep.Conflicts = conflicts
 	}
 
-	if rep.StableV6 != "" {
-		stableIP, _ := netip.ParseAddr(rep.StableV6)
-		if rtt, ok := p.probeDomesticDNS(stableIP, bindPort); ok {
-			rep.OutboundOK = true
-			rep.OutboundRTTMs = rtt
+	// Verify outbound reachability and STUN port preservation across preferred candidates.
+	// If the primary stable SLAAC address (e.g. RFC 7217) is blocked or unroutable on a Hyper-V VM
+	// while the OS-selected or temporary privacy address (e.g. browser/speedtest address) works,
+	// automatically promote the verified reachable address.
+	if len(v6Addrs) > 0 {
+		selected, best := selectReachableV6Candidate(v6Addrs, osDefaultOutboundV6(), func(cand netip.Addr) candidateProbeResult {
+			var res candidateProbeResult
+			if rtt, ok := p.probeOutboundV6(ctx, cand); ok {
+				res.outboundOK = true
+				res.outboundRTTMs = rtt
+			}
+			if mapped, preserved, ok := p.probeSTUN(ctx, cand, bindPort); ok {
+				res.stunOK = true
+				res.mappedEP = mapped
+				res.portPreserved = preserved
+			}
+			return res
+		})
+		poolInfo := core.ClassifyCarrierV6(selected.Address)
+		if selected.Address.String() != rep.StableV6 {
+			p.log.Info("promoted verified reachable IPv6 candidate over unverified primary",
+				"primary", rep.StableV6, "selected", selected.Address.String(),
+				"outbound_ok", best.outboundOK, "port_preserved", best.portPreserved)
 		}
-		if mapped, preserved, ok := p.probeSTUN(stableIP, bindPort); ok {
-			rep.MappedEndpoint = mapped
-			rep.PortPreserved = preserved
+		rep.StableV6 = selected.Address.String()
+		rep.CarrierHint = poolInfo.Carrier
+		rep.CarrierPool = core.FormatCarrierPoolSummary(poolInfo)
+		rep.IsCellularV6 = poolInfo.Cellular
+		rep.OutboundOK = best.outboundOK
+		rep.OutboundRTTMs = best.outboundRTTMs
+		rep.MappedEndpoint = best.mappedEP
+		rep.PortPreserved = best.portPreserved
+
+		p.mu.Lock()
+		if best.outboundOK || best.stunOK {
+			p.preferredVerified = selected.Address
+		} else {
+			p.preferredVerified = netip.Addr{}
 		}
+		p.mu.Unlock()
 	}
 
 	// Verify AAAA hijack when a low-metric virtual TUN adapter is active
@@ -300,10 +358,22 @@ func filterAndSortV6CandidatesWithFilter(cands []v6Candidate, excludeFn func(ali
 
 // LocalStableV6 returns the highest-priority preferred global stable IPv6 address using
 // purely local Win32 adapter queries (zero DNS or STUN outbound network traffic).
+// If InspectLocal previously verified a working candidate (e.g. a temporary/OS-default IPv6
+// when the primary stable address failed outbound checks), preserve it while still present.
 func (p *WindowsProbe) LocalStableV6() (netip.Addr, error) {
 	list, err := p.enumerateGlobalV6()
 	if err != nil {
 		return netip.Addr{}, err
+	}
+	p.mu.RLock()
+	verified := p.preferredVerified
+	p.mu.RUnlock()
+	if verified.IsValid() {
+		for _, a := range list {
+			if a.Address == verified {
+				return verified, nil
+			}
+		}
 	}
 	for _, a := range list {
 		if a.IsStable && a.Address.IsValid() {
@@ -378,9 +448,125 @@ func (p *WindowsProbe) enumerateGlobalV6() ([]core.V6AddressInfo, error) {
 	return filterAndSortV6CandidatesWithFilter(gwCands, isAlwaysExcludedV6Adapter), nil
 }
 
-func (p *WindowsProbe) probeDomesticDNS(stableV6 netip.Addr, port uint16) (float64, bool) {
-	la := &net.UDPAddr{IP: net.ParseIP(stableV6.String()), Port: 0}
+func orderV6CandidatesForProbe(v6Addrs []core.V6AddressInfo, osSrc netip.Addr) []core.V6AddressInfo {
+	if len(v6Addrs) == 0 {
+		return nil
+	}
+	const maxCandidates = 4
+	out := make([]core.V6AddressInfo, 0, min(len(v6Addrs), maxCandidates))
+	seen := make(map[netip.Addr]bool, len(v6Addrs))
+	add := func(info core.V6AddressInfo) {
+		if len(out) >= maxCandidates || !info.Address.IsValid() || seen[info.Address] {
+			return
+		}
+		seen[info.Address] = true
+		out = append(out, info)
+	}
+	// Primary preference remains the first sorted stable/preferred address so join codes stay deterministic.
+	add(v6Addrs[0])
+	// Second check the OS default outbound source IPv6 (often the temporary address used by browsers/speedtests).
+	if osSrc.IsValid() {
+		for _, a := range v6Addrs {
+			if a.Address == osSrc {
+				add(a)
+				break
+			}
+		}
+	}
+	for _, a := range v6Addrs[1:] {
+		add(a)
+	}
+	return out
+}
+
+func selectReachableV6Candidate(
+	v6Addrs []core.V6AddressInfo,
+	osSrc netip.Addr,
+	probeFn func(netip.Addr) candidateProbeResult,
+) (core.V6AddressInfo, candidateProbeResult) {
+	ordered := orderV6CandidatesForProbe(v6Addrs, osSrc)
+	if len(ordered) == 0 {
+		return core.V6AddressInfo{}, candidateProbeResult{}
+	}
+	bestInfo := ordered[0]
+	bestRes := probeFn(ordered[0].Address)
+	if bestRes.rank() >= 4 {
+		return bestInfo, bestRes
+	}
+	for _, cand := range ordered[1:] {
+		res := probeFn(cand.Address)
+		if res.rank() > bestRes.rank() {
+			bestInfo = cand
+			bestRes = res
+			if bestRes.rank() >= 4 {
+				break
+			}
+		}
+	}
+	return bestInfo, bestRes
+}
+
+func osDefaultOutboundV6() netip.Addr {
 	ra := &net.UDPAddr{IP: net.ParseIP(domesticDNSv6.String()), Port: 53}
+	c, err := net.DialUDP("udp6", nil, ra)
+	if err != nil {
+		return netip.Addr{}
+	}
+	defer c.Close()
+	ua, ok := c.LocalAddr().(*net.UDPAddr)
+	if !ok || ua.IP == nil {
+		return netip.Addr{}
+	}
+	addr, ok := netip.AddrFromSlice(ua.IP)
+	if !ok {
+		return netip.Addr{}
+	}
+	return addr.Unmap()
+}
+
+func (p *WindowsProbe) probeDomesticDNS(stableV6 netip.Addr, port uint16) (float64, bool) {
+	_ = port
+	return p.probeOutboundV6(context.Background(), stableV6)
+}
+
+func (p *WindowsProbe) probeOutboundV6(ctx context.Context, srcV6 netip.Addr) (float64, bool) {
+	dnsTargets := []netip.Addr{domesticDNSv6, secondaryDomesticDNSv6}
+	for _, target := range dnsTargets {
+		if ctx.Err() != nil {
+			return 0, false
+		}
+		if rtt, ok := probeUDP53Bound(srcV6, target); ok {
+			return rtt, true
+		}
+	}
+	// Fallback when routers/modems intercept or drop external UDP/53:
+	// verify real L3 IPv6 reachability from srcV6 over domestic TCP/443 or TCP/53.
+	tcpTargets := []netip.AddrPort{
+		netip.AddrPortFrom(domesticDNSv6, 443),
+		netip.AddrPortFrom(secondaryDomesticDNSv6, 443),
+		netip.AddrPortFrom(domesticDNSv6, 53),
+	}
+	d := net.Dialer{
+		LocalAddr: &net.TCPAddr{IP: net.ParseIP(srcV6.String())},
+		Timeout:   1800 * time.Millisecond,
+	}
+	for _, ap := range tcpTargets {
+		if ctx.Err() != nil {
+			return 0, false
+		}
+		t0 := time.Now()
+		c, err := d.DialContext(ctx, "tcp6", ap.String())
+		if err == nil {
+			_ = c.Close()
+			return float64(time.Since(t0).Microseconds()) / 1000.0, true
+		}
+	}
+	return 0, false
+}
+
+func probeUDP53Bound(srcV6, dnsServer netip.Addr) (float64, bool) {
+	la := &net.UDPAddr{IP: net.ParseIP(srcV6.String()), Port: 0}
+	ra := &net.UDPAddr{IP: net.ParseIP(dnsServer.String()), Port: 53}
 	c, err := net.DialUDP("udp6", la, ra)
 	if err != nil {
 		return 0, false
@@ -391,7 +577,7 @@ func (p *WindowsProbe) probeDomesticDNS(stableV6 netip.Addr, port uint16) (float
 		0x02, 'q', 'q', 0x03, 'c', 'o', 'm', 0x00,
 		0x00, 0x1c, 0x00, 0x01,
 	}
-	_ = c.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+	_ = c.SetDeadline(time.Now().Add(1500 * time.Millisecond))
 	t0 := time.Now()
 	if _, err := c.Write(q); err != nil {
 		return 0, false
@@ -403,19 +589,18 @@ func (p *WindowsProbe) probeDomesticDNS(stableV6 netip.Addr, port uint16) (float
 	return float64(time.Since(t0).Microseconds()) / 1000.0, true
 }
 
-func (p *WindowsProbe) probeSTUN(stableV6 netip.Addr, port uint16) (string, bool, bool) {
+func (p *WindowsProbe) probeSTUN(ctx context.Context, stableV6 netip.Addr, port uint16) (string, bool, bool) {
 	if port == 0 {
 		var rb [2]byte
 		_, _ = rand.Read(rb[:])
 		port = uint16(32768 + uint32(binary.BigEndian.Uint16(rb[:]))%(59999-32768+1))
 	}
 	la := &net.UDPAddr{IP: net.ParseIP(stableV6.String()), Port: int(port)}
-	ra := &net.UDPAddr{IP: net.ParseIP(defaultSTUNHost), Port: 3478}
-	c, err := net.DialUDP("udp6", la, ra)
+	c, err := net.ListenUDP("udp6", la)
 	if err != nil {
 		// Fall back to ephemeral port if port is already bound by running transport.
 		la.Port = 0
-		c, err = net.DialUDP("udp6", la, ra)
+		c, err = net.ListenUDP("udp6", la)
 		if err != nil {
 			return "", false, false
 		}
@@ -423,48 +608,109 @@ func (p *WindowsProbe) probeSTUN(stableV6 netip.Addr, port uint16) (string, bool
 	}
 	defer c.Close()
 
+	targets := []*net.UDPAddr{
+		{IP: net.ParseIP(defaultSTUNHost), Port: 3478},
+	}
+	for _, ra := range targets {
+		if mapped, preserved, ok := stunRequestOnce(c, ra, stableV6, port, 1500*time.Millisecond); ok {
+			return mapped, preserved, true
+		}
+	}
+
+	// If overseas Cloudflare STUN timed out or was UDP-3478 throttled (common on high-RTT links),
+	// try alternate STUN servers resolved via domestic IPv6 DNS using the same bound local socket.
+	altHosts := []struct {
+		host string
+		port int
+	}{
+		{"stun.miwifi.com", 3478},
+		{"stun.l.google.com", 19302},
+	}
+	for _, ah := range altHosts {
+		if ctx.Err() != nil {
+			break
+		}
+		rctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		ips, rerr := p.ResolveAAAA(rctx, ah.host, domesticDNSv6)
+		cancel()
+		if rerr != nil {
+			continue
+		}
+		for _, ip := range ips {
+			if !ip.IsValid() || !ip.Is6() {
+				continue
+			}
+			ra := &net.UDPAddr{IP: net.ParseIP(ip.String()), Port: ah.port}
+			if mapped, preserved, ok := stunRequestOnce(c, ra, stableV6, port, 1400*time.Millisecond); ok {
+				return mapped, preserved, true
+			}
+			break
+		}
+	}
+	return "", false, false
+}
+
+func stunRequestOnce(c *net.UDPConn, ra *net.UDPAddr, localV6 netip.Addr, localPort uint16, timeout time.Duration) (string, bool, bool) {
 	req := make([]byte, 20)
 	binary.BigEndian.PutUint16(req[0:2], 0x0001)
 	binary.BigEndian.PutUint32(req[4:8], 0x2112A442)
 	_, _ = rand.Read(req[8:20])
-	buf := make([]byte, 512)
-	var n int
-	var readErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		if _, err := c.Write(req); err != nil {
-			return "", false, false
-		}
-		_ = c.SetReadDeadline(time.Now().Add(650 * time.Millisecond))
-		n, readErr = c.Read(buf)
-		if readErr == nil && n >= 20 {
-			break
-		}
-	}
-	if readErr != nil || n < 20 {
+	if _, err := c.WriteToUDP(req, ra); err != nil {
 		return "", false, false
 	}
+	_ = c.SetReadDeadline(time.Now().Add(timeout))
+	buf := make([]byte, 512)
+	for {
+		n, _, err := c.ReadFromUDP(buf)
+		if err != nil {
+			return "", false, false
+		}
+		if n < 20 || !bytes.Equal(buf[8:20], req[8:20]) {
+			continue
+		}
+		if mapped, xport, ok := parseSTUNMappedAddress(buf[:n], req[4:20]); ok {
+			preserved := mapped == localV6 && xport == localPort
+			return netip.AddrPortFrom(mapped, xport).String(), preserved, true
+		}
+		return "", false, false
+	}
+}
+
+func parseSTUNMappedAddress(resp, magicAndTx []byte) (netip.Addr, uint16, bool) {
+	n := len(resp)
 	pos := 20
+	var fallbackAddr netip.Addr
+	var fallbackPort uint16
+	var hasFallback bool
 	for pos+4 <= n {
-		at := binary.BigEndian.Uint16(buf[pos : pos+2])
-		al := int(binary.BigEndian.Uint16(buf[pos+2 : pos+4]))
+		at := binary.BigEndian.Uint16(resp[pos : pos+2])
+		al := int(binary.BigEndian.Uint16(resp[pos+2 : pos+4]))
 		pos += 4
 		if pos+al > n {
 			break
 		}
-		val := buf[pos : pos+al]
-		if at == 0x0020 && al >= 20 && val[1] == 0x02 {
+		val := resp[pos : pos+al]
+		if at == 0x0020 && al >= 20 && val[1] == 0x02 && len(magicAndTx) >= 16 {
 			xport := binary.BigEndian.Uint16(val[2:4]) ^ 0x2112
 			var xip [16]byte
 			for i := 0; i < 16; i++ {
-				xip[i] = val[4+i] ^ req[4+i]
+				xip[i] = val[4+i] ^ magicAndTx[i]
 			}
-			mapped := netip.AddrFrom16(xip)
-			preserved := mapped == stableV6 && xport == port
-			return netip.AddrPortFrom(mapped, xport).String(), preserved, true
+			return netip.AddrFrom16(xip).Unmap(), xport, true
+		}
+		if at == 0x0001 && al >= 20 && val[1] == 0x02 {
+			var ip [16]byte
+			copy(ip[:], val[4:20])
+			fallbackAddr = netip.AddrFrom16(ip).Unmap()
+			fallbackPort = binary.BigEndian.Uint16(val[2:4])
+			hasFallback = true
 		}
 		pos += (al + 3) &^ 3
 	}
-	return "", false, false
+	if hasFallback {
+		return fallbackAddr, fallbackPort, true
+	}
+	return netip.Addr{}, 0, false
 }
 
 func firstIPv4(a *winipcfg.IPAdapterAddresses) string {
