@@ -1421,7 +1421,8 @@
           const el = document.createElement("div");
           el.className = "pf-row";
           const cls = it.level === "ok" ? "good" : it.level === "warn" ? "warn" : "";
-          el.innerHTML = `<div><div class="set-t">${esc(it.name)}</div><div class="set-d">${esc(it.detail || "")}</div></div><span class="micro-pill ${cls}">${esc(it.summary)}</span>`;
+          const sub = it.sub_detail ? `<div class="set-d">${esc(it.sub_detail)}</div>` : "";
+          el.innerHTML = `<div><div class="set-t">${esc(it.name)}</div><div class="set-d">${esc(it.detail || "")}</div>${sub}</div><span class="micro-pill ${cls}">${esc(it.summary)}</span>`;
           host.appendChild(el);
         }
         toast(res.overall_ready ? "体检通过" : "体检存在提示项", res.overall_ready ? "ok" : "warn");

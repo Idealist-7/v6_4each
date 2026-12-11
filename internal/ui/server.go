@@ -679,11 +679,12 @@ func (s *Server) statusSnapshot() map[string]any {
 }
 
 type preflightItem struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Level   string `json:"level"` // "ok" | "warn" | "error"
-	Summary string `json:"summary"`
-	Detail  string `json:"detail"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Level     string `json:"level"` // "ok" | "warn" | "error"
+	Summary   string `json:"summary"`
+	Detail    string `json:"detail"`
+	SubDetail string `json:"sub_detail,omitempty"`
 }
 
 func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings []core.PeerPingReport, probeErr error) ([]preflightItem, bool) {
@@ -695,16 +696,17 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 		if rep.OutboundOK {
 			rttText = "国内直连 RTT " + strconv.FormatFloat(rep.OutboundRTTMs, 'f', 1, 64) + " ms"
 		}
-		detail := rep.StableV6
+		subDetail := ""
 		if rep.TempV6 != "" && rep.TempV6 != rep.StableV6 {
-			detail += "（浏览器/测速站常用临时出口: " + rep.TempV6 + "）"
+			subDetail = "临时出口: " + rep.TempV6
 		}
 		items = append(items, preflightItem{
-			ID:      "ipv6",
-			Name:    "本机全局 IPv6 与线路",
-			Level:   "ok",
-			Summary: rep.CarrierHint + " · " + rttText,
-			Detail:  detail,
+			ID:        "ipv6",
+			Name:      "本机全局 IPv6 与线路",
+			Level:     "ok",
+			Summary:   rep.CarrierHint + " · " + rttText,
+			Detail:    rep.StableV6,
+			SubDetail: subDetail,
 		})
 	} else if rep.LANOnlyCapable && len(rep.LANAddrs) > 0 {
 		items = append(items, preflightItem{

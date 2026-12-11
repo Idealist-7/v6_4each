@@ -233,11 +233,11 @@ func TestBuildPreflightItemsLANAndCarrierPool(t *testing.T) {
 	items3, _ := buildPreflightItems(repDualV6, core.EngineStatus{}, nil, nil)
 	foundTempNote := false
 	for _, it := range items3 {
-		if it.ID == "ipv6" && strings.Contains(it.Detail, repDualV6.StableV6) && strings.Contains(it.Detail, repDualV6.TempV6) {
+		if it.ID == "ipv6" && it.Detail == repDualV6.StableV6 && strings.Contains(it.SubDetail, repDualV6.TempV6) {
 			foundTempNote = true
 		}
 	}
 	if !foundTempNote {
-		t.Fatalf("expected ipv6 preflight detail to mention TempV6 (%s), got %+v", repDualV6.TempV6, items3)
+		t.Fatalf("expected ipv6 preflight Detail==StableV6 and SubDetail containing TempV6 (%s), got %+v", repDualV6.TempV6, items3)
 	}
 }
