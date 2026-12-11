@@ -90,7 +90,7 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
   build-windows:
-    name: Build & verify Windows x64
+    name: Build & verify Windows Core (amd64)
     needs: meta
     runs-on: windows-latest
     defaults:
@@ -114,18 +114,95 @@ jobs:
           go test -timeout 300s -count=1 -race ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package and verify Windows zip
+      - name: Package and verify Windows Core zip
         env:
+          CGO_ENABLED: "0"
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
         run: |
-          & .\scripts\package.ps1 -Version $env:RELEASE_TAG -OutputDir dist -SkipTests
+          $stage = Join-Path $env:RUNNER_TEMP "v6lan-windows-amd64"
+          $verify = Join-Path $env:RUNNER_TEMP "verify-windows-amd64"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage, $verify
+          New-Item -ItemType Directory -Force $stage, $verify, dist | Out-Null
+
+          go build -trimpath -ldflags="-s -w" -o (Join-Path $stage "v6lan.exe") ./cmd/v6lan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item README.md, LICENSE $stage
+
+          $zipPath = "dist/v6lan-$($env:RELEASE_TAG)-windows-amd64.zip"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -Force
+          Expand-Archive -Path $zipPath -DestinationPath $verify -Force
+          foreach ($req in @("v6lan.exe", "README.md", "LICENSE")) {
+            if (-not (Test-Path (Join-Path $verify $req))) {
+              throw "Missing $req in verified zip archive"
+            }
+          }
+          $h1 = (Get-FileHash (Join-Path $stage "v6lan.exe") -Algorithm SHA256).Hash
+          $h2 = (Get-FileHash (Join-Path $verify "v6lan.exe") -Algorithm SHA256).Hash
+          if ($h1 -ne $h2) { throw "SHA-256 mismatch after unpack" }
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: dist-windows
-          path: dist/v6lan-*-win64.zip
+          path: dist/v6lan-*-windows-amd64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux:
+    name: Build & verify Linux Core (amd64)
+    needs: meta
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.checkout_ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet and unit tests
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -timeout 300s -count=1 ./...
+
+      - name: Package and verify Linux Core tarball
+        env:
+          CGO_ENABLED: "0"
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          stage="${RUNNER_TEMP}/v6lan-linux-amd64"
+          verify="${RUNNER_TEMP}/verify-linux-amd64"
+          rm -rf "${stage}" "${verify}"
+          mkdir -p "${stage}" "${verify}"
+
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "${stage}/v6lan" ./cmd/v6lan
+          chmod +x "${stage}/v6lan"
+          cp README.md LICENSE "${stage}/"
+
+          tarball="dist/v6lan-${RELEASE_TAG}-linux-amd64.tar.gz"
+          tar -C "${stage}" -czf "${tarball}" v6lan README.md LICENSE
+          tar -xzf "${tarball}" -C "${verify}"
+          for req in v6lan README.md LICENSE; do
+            test -f "${verify}/${req}"
+          done
+          test -x "${verify}/v6lan"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/v6lan-*-linux-amd64.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -199,7 +276,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [meta, build-windows, build-macos]
+    needs: [meta, build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

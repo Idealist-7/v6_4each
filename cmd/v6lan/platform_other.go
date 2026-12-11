@@ -1,5 +1,3 @@
-//go:build !windows
-
 package main
 
 import (
@@ -16,9 +14,9 @@ import (
 	"v6_4each/internal/watcher"
 )
 
-// genericPlatform is the default non-Windows fallback implementing our canonical platformHost contract.
-// Dedicated OS backends (e.g. a future macOS utun/WKWebView backend) implement platformHost in
-// platform_<os>.go and narrow this file's build tag accordingly.
+// genericPlatform is the default cross-platform host implementing our canonical platformHost contract
+// using OS-agnostic core fallbacks (GenericProbe, MockNIC, StubFirewallProvider, PollingNetWatcher).
+// Platform branches (e.g. windows-dev or macos) add platform_<os>.go behind build tags to override it.
 type genericPlatform struct{}
 
 var _ platformHost = genericPlatform{}
@@ -58,11 +56,14 @@ func (genericPlatform) AcquireUIInstance(_ string, _ bool) (platformInstanceGuar
 }
 
 func (genericPlatform) OpenAppWindow(url string) {
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		_ = exec.Command("open", url).Start()
-		return
+	case "windows":
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	default:
+		_ = exec.Command("xdg-open", url).Start()
 	}
-	_ = exec.Command("xdg-open", url).Start()
 }
 
 func (genericPlatform) StartDesktopWindow(_ string, _ bool, _ func()) (platformDesktopWindow, bool) {

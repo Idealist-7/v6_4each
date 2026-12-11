@@ -7,10 +7,9 @@ V6_4Each 是一个基于 Go 的纯 IPv6 异地局域网联机工具：无需服�
 > 没有公网 IPv4、没有服务器、不想开会员 —— 只要双方有 IPv6，就能让只会「局域网广播」的老游戏以为彼此坐在同一个机房里。
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows11&logoColor=white)](#platform-status)
-[![macOS / Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-planned-lightgrey?logo=apple)](#platform-status)
+[![Architecture](https://img.shields.io/badge/Branch-Cross--Platform%20Core-0A84FF)](#branch--platform-layout)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Pure%20Go%20Stdlib-success)](#requirements)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![WinTun](https://img.shields.io/badge/WinTun-0.14.1%20bundled-8B1A1A)](#license)
 
 ---
 
@@ -47,50 +46,43 @@ flowchart LR
 - **Web UI, no install** — a local-only web console at `http://127.0.0.1:17640` (opened as an app window) with live telemetry, preflight diagnostics, a built-in IPv6 TCP/UDP test server, and log/packet taps.
 - **Survives network changes** — polling watcher detects IPv6 prefix drift (hotspot / redial) and rebinds the transport without dropping the room.
 
-## Platform status
+## Branch & platform layout
 
-| Platform | Status | Artifact |
+`main` holds the **OS-agnostic universal Go Core** (zero third-party runtime dependencies; builds natively with Go stdlib on Windows, macOS, and Linux via `MockNIC`, `GenericProbe`, `StubFirewallProvider`, and `PollingNetWatcher` through `cmd/v6lan/platformHost` and `internal/core/interfaces.go`):
+
+| Branch | Scope | Backend / Shell |
 |---|---|---|
-| **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` + official `wintun.dll`（运行需管理员权限） |
-| **macOS** | 🗓 Planned (`utun` backend) — work happens on the `macos-dev` branch | — |
-| **Linux** | 🗓 Planned (TUN backend) | — |
-
-The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-specific imports; the virtual-NIC and interface-enumeration layers are Windows-only today. macOS / Linux ports implement `core.VirtualNIC` and `core.AddressProbe` (see [`internal/core/interfaces.go`](internal/core/interfaces.go)) on their own `-dev` branch; open an issue first if you want to take one on.
+| **`main`** | Universal cross-platform Core, wire crypto, P2P transport, mesh PEX, diagtest, WebUI & CLI | `MockNIC` + Go stdlib adapters |
+| **`windows-dev`** | Full Windows 10/11 desktop client | WinTun L3 driver + WebView2 / Win32 tray |
+| **`macos`** | macOS client branch | Planned `utun` backend |
+| **`android`** | Android edition branch | Companion mobile client |
 
 ## Requirements
 
 | | |
 |---|---|
-| OS | Windows 10 / 11 **x64** (WinTun driver) |
-| Admin | **Required** to create the virtual adapter (not for `-dry-run`) |
+| Platforms (`main`) | Windows, macOS, Linux (Go stdlib only, `CGO_ENABLED=0` compatible) |
 | Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
-| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`; the release zip puts it in `drivers\`, and `v6lan.exe` looks there (or next to itself) |
+| Virtual NIC | Uses in-memory `MockNIC` on `main` (CLI/WebUI dry-run, diagnostics & protocol interop); use `windows-dev` for full WinTun L3 gameplay |
 | Build | Go 1.26+, Git |
 
 ## Quick start
 
 ### 1. Build
 
-```powershell
+```bash
 git clone https://github.com/Idealist-7/v6_4each.git
-cd v6_4Each
-go build -o v6lan.exe ./cmd/v6lan          # drivers\wintun.dll is already in the repo
+cd v6_4each
+go build ./cmd/v6lan
 ```
 
-Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`.
+### 2. Run Core WebUI / CLI
 
-### 2. Run it（需要管理员）
-
-> [!IMPORTANT]
-> **必须以管理员身份运行**：右键 `v6lan.exe` → **以管理员身份运行**，或在管理员终端里执行下面的命令。创建 WinTun 虚拟网卡需要管理员权限，否则会报「创建 WinTun 虚拟网卡被拒绝」。
-
-```powershell
-.\v6lan.exe
+```bash
+./v6lan ui -dry-run
 ```
 
-启动后控制台地址：`http://127.0.0.1:17640`。
-
-没有管理员权限，或只想先测连通性？运行 `.\v6lan.exe ui -dry-run`：界面、信令和连通性测试全部用内存虚拟网卡跑，不需要管理员，也不会创建真实网卡（**正式进游戏联机必须关闭此模式**）。
+Console address: `http://127.0.0.1:17640`. For full Windows WinTun L3 virtual-adapter gameplay (and prebuilt `v6lan.exe` + `wintun.dll`), switch to `windows-dev` or download the Windows release archive.
 
 ### 3. Host & join
 
@@ -131,16 +123,15 @@ Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
 | `cmd/v6lan` | Entry point, subcommands, default state path |
 | `internal/core` | Interfaces, room state machine, game switching, mesh/VIP logic, MSS clamping |
 | `internal/transport` | IPv6 UDP transport, AEAD sessions, hole punching, relay fallback, PEX, matrix, fragmentation |
-| `internal/vnic` | WinTun adapter, mock NIC, packet rewriting, broadcast bridges |
-| `internal/probe` | IPv6 enumeration, STUN port-preservation, proxy/TUN conflict detection |
+| `internal/vnic` | Virtual NIC interface, mock NIC, packet rewriting, broadcast bridges |
+| `internal/probe` | Generic Go stdlib IPv6 & LAN IPv4 probe |
 | `internal/signal` | `v6e://` join-code codec |
 | `internal/games` | Embedded game profiles (`profiles.json`) |
 | `internal/ui` | Local HTTP API + SSE + static web console |
 | `internal/diagtest` | IPv6 TCP/UDP test server & client |
 | `internal/obs` | slog hub, flight recorder, rotating JSONL, packet tap |
 | `internal/icmpx` | ICMPv4 echo over the virtual network |
-| `internal/firewall`, `internal/watcher`, `internal/relay` | Firewall stub, IPv6 change watcher, placeholder user-space relay |
-| `hook/sendto_redirect` | Optional 32-bit IAT hook DLL source for games behind a proxy TUN |
+| `internal/firewall`, `internal/watcher`, `internal/relay` | Firewall stub, IPv6 polling watcher, placeholder user-space relay |
 
 ## Supported games
 
@@ -160,17 +151,16 @@ go test -run=^$ -bench=SendUnicast -benchtime=1s ./internal/transport
 go vet ./...
 ```
 
-Code is plain Go with no CGO for the main binary. Everything is wired through the interfaces in `internal/core/interfaces.go`; platform-specific code lives behind `//go:build windows` tags.
+Code on `main` uses pure Go standard library only (`CGO_ENABLED=0` ready). Everything is wired through `internal/core/interfaces.go` and `cmd/v6lan/platformHost`; OS-specific drivers and desktop shells (WinTun, WebView2, `utun`) live on their respective platform branches.
 
 
 
 ### Known limitations
 
-- **Windows x64 only** for the virtual NIC. The transport, signaling and mesh code are portable; macOS (`utun`) / Linux (TUN) backends are planned on separate branches.
+- **`main` uses `MockNIC` & `GenericProbe`**: full L3 virtual adapter gameplay requires a platform branch (`windows-dev` WinTun, future `macos` `utun`).
 - **IPv6 mandatory.** If your ISP is IPv4-only you need a different tool. `v6lan probe` tells you in one command.
-- The firewall provider is a **stub** — it will not add Windows Firewall rules or set the adapter to *Private*. If inbound UDP is blocked, run as admin: `Set-NetConnectionProfile -InterfaceAlias "v6lan" -NetworkCategory Private`.
+- The firewall provider is a **stub** — it logs policy changes without modifying OS firewall rules.
 - `StartCoordinator` (host-run HTTP signaling) is not implemented; rooms bootstrap via `v6e://` codes and PEX. `internal/relay` (user-space port-forward fallback without admin) is a placeholder.
-- The `sendto_redirect` hook DLL is source-only and patches only modules loaded at process start.
 
 ## Security notes
 
@@ -181,11 +171,6 @@ Code is plain Go with no CGO for the main binary. Everything is wired through th
 ## License
 
 MIT © 2026 Idealist-7 — see [LICENSE](LICENSE).
-
-Third-party components keep their own licences:
-
-- **WinTun** — `drivers/wintun.dll` (0.14.1, x64) is the unmodified, WireGuard-signed binary from [wintun.net](https://wintun.net/), redistributed under its *Prebuilt Binaries License*: see [`drivers/wintun-LICENSE.txt`](drivers/wintun-LICENSE.txt). Do not modify or re-sign it.
-- **Go modules** — `golang.org/x/*`, `golang.zx2c4.com/wintun`, `golang.zx2c4.com/wireguard/windows/tunnel/winipcfg` (Apache-2.0); see `go.sum`.
 
 ---
 

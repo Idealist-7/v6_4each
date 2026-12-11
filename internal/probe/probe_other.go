@@ -1,5 +1,3 @@
-//go:build !windows
-
 package probe
 
 import (
@@ -14,7 +12,7 @@ import (
 	"v6_4each/internal/obs"
 )
 
-// GenericProbe provides an OS-agnostic fallback IPv6 + LAN IPv4 probe for non-Windows/non-Darwin builds.
+// GenericProbe provides an OS-agnostic IPv6 + LAN IPv4 probe using Go's standard library.
 type GenericProbe struct {
 	hub *obs.Hub
 }
@@ -92,7 +90,7 @@ func (p *GenericProbe) InspectLocal(_ context.Context, _ uint16) (core.SelfProbe
 	return rep, nil
 }
 
-// DetectConflicts returns an empty conflict report on generic non-Windows/non-Darwin hosts.
+// DetectConflicts returns an empty conflict report in the generic cross-platform core probe.
 func (p *GenericProbe) DetectConflicts(_ context.Context) (core.ConflictReport, error) {
 	return core.ConflictReport{}, nil
 }

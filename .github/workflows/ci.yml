@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows (vet / race test / build)
+    name: Windows Core (vet / race test / build)
     runs-on: windows-latest
     defaults:
       run:
@@ -46,12 +46,12 @@ jobs:
           go test -timeout 300s -count=1 -race ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build Windows GUI executable
+      - name: Build Windows Core executable
         env:
           CGO_ENABLED: "0"
         run: |
           $outExe = Join-Path $env:RUNNER_TEMP "v6lan-ci.exe"
-          go build -trimpath -ldflags="-s -w -H windowsgui" -o $outExe ./cmd/v6lan
+          go build -trimpath -ldflags="-s -w" -o $outExe ./cmd/v6lan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item $outExe | Select-Object Name, Length
 
