@@ -83,3 +83,57 @@ func TestWindowsProbeFiltersVirtualAndDeprecatedV6(t *testing.T) {
 		t.Fatalf("expected temporary Random address last, got %+v", got[2])
 	}
 }
+
+func TestWindowsProbeAllowsHyperVAndKVMGuestVMs(t *testing.T) {
+	// Reproduces 2026-12-11 field report: Wuhan Hyper-V VM with China Mobile public IPv6
+	// on "Microsoft Hyper-V Network Adapter" alongside host/tunnel noise.
+	cands := []v6Candidate{
+		{
+			alias: "vEthernet (WSL)", desc: "Hyper-V Virtual Ethernet Adapter",
+			addr: netip.MustParseAddr("2409:8a4c:1::1"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+		{
+			alias: "vEthernet (Default Switch)", desc: "Hyper-V Virtual Ethernet Adapter",
+			addr: netip.MustParseAddr("2409:8a4c:1::2"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+		{
+			alias: "以太网", desc: "Microsoft Hyper-V Network Adapter",
+			ifIndex: 5,
+			addr:    netip.MustParseAddr("2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38"),
+			suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+		{
+			alias: "Ethernet", desc: "Red Hat VirtIO Ethernet Adapter",
+			ifIndex: 6,
+			addr:    netip.MustParseAddr("2409:8a4c:c15:5d51::2"),
+			suffixOrigin: windows.IpSuffixOriginRandom, dadState: windows.IpDadStatePreferred, preferredLifetime: 3600,
+		},
+	}
+
+	got := filterAndSortV6Candidates(cands)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 guest VM global IPv6 addresses, got %d: %+v", len(got), got)
+	}
+	if got[0].Address.String() != "2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38" || !got[0].IsStable {
+		t.Fatalf("expected Hyper-V guest NIC primary address first, got %+v", got[0])
+	}
+	if got[0].CarrierHint != "中国移动宽带" {
+		t.Fatalf("expected China Mobile broadband carrier hint for 2409:8a4c..., got %q", got[0].CarrierHint)
+	}
+
+	// Stage 2 External vSwitch fallback: when host bridges physical NIC into "vEthernet (External)"
+	extOnly := []v6Candidate{
+		{
+			alias: "vEthernet (WSL)", desc: "Hyper-V Virtual Ethernet Adapter",
+			addr: netip.MustParseAddr("2409:8a4c:1::1"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+		{
+			alias: "vEthernet (External)", desc: "Hyper-V Virtual Ethernet Adapter",
+			addr: netip.MustParseAddr("2409:8a4c:c15:5d51::99"), suffixOrigin: windows.IpSuffixOriginDhcp, dadState: windows.IpDadStatePreferred, preferredLifetime: 86400,
+		},
+	}
+	gotStage2 := filterAndSortV6CandidatesWithFilter(extOnly, isAlwaysExcludedV6Adapter)
+	if len(gotStage2) != 1 || gotStage2[0].Address.String() != "2409:8a4c:c15:5d51::99" {
+		t.Fatalf("expected external vSwitch fallback to keep vEthernet (External) only, got %+v", gotStage2)
+	}
+}

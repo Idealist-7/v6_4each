@@ -65,6 +65,16 @@ func (p *WindowsProbe) InspectLocal(ctx context.Context, bindPort uint16) (core.
 			rep.TempV6 = a.Address.String()
 		}
 	}
+	// If a host/VM only holds a temporary/privacy global IPv6 address (no permanent DHCP/EUI-64 address),
+	// promote the preferred temporary address instead of falsely reporting "no IPv6 found".
+	if rep.StableV6 == "" && len(v6Addrs) > 0 {
+		first := v6Addrs[0].Address
+		rep.StableV6 = first.String()
+		poolInfo := core.ClassifyCarrierV6(first)
+		rep.CarrierHint = poolInfo.Carrier
+		rep.CarrierPool = core.FormatCarrierPoolSummary(poolInfo)
+		rep.IsCellularV6 = poolInfo.Cellular
+	}
 
 	// Enumerate physical RFC1918 LAN IPv4 addresses for <1ms same-LAN direct & single-egress anchor support.
 	if lanAddrs, _ := core.EnumerateLocalLANIPv4(); len(lanAddrs) > 0 {
@@ -196,15 +206,38 @@ type v6Candidate struct {
 	preferredLifetime uint32
 }
 
-var excludedV6AdapterTokens = []string{
+// alwaysExcludedV6AdapterTokens are VPN, proxy, tunnel, loopback, and host-internal NAT/WSL switch adapters
+// that must never be selected as a host/VM's public IPv6 egress.
+var alwaysExcludedV6AdapterTokens = []string{
 	"loopback", "v6lan", "clash", "mihomo", "sing", "v2ray", "nekobox",
 	"wireguard", "tailscale", "zerotier", "openvpn", "uu", "leigod",
-	"xunyou", "wintun", "teredo", "isatap", "hyper-v", "wsl", "vmware", "virtualbox",
+	"xunyou", "wintun", "teredo", "isatap", "wsl", "default switch",
+	"默认开关", "dockernat", "vmware virtual ethernet", "vmware network adapter",
+	"vmnet", "virtualbox host-only", "vboxnet", "host-only",
+}
+
+// hostSwitchV6Tokens are Hyper-V host-side switch adapters (unlike guest VM NICs named
+// "Microsoft Hyper-V Network Adapter", which represent the VM's primary physical/bridged Ethernet).
+var hostSwitchV6Tokens = []string{
+	"hyper-v virtual ethernet", "hyper-v 虚拟以太网", "hyper-v virtual switch", "vethernet",
+}
+
+func isAlwaysExcludedV6Adapter(alias, desc string) bool {
+	lower := strings.ToLower(alias + " " + desc)
+	for _, tok := range alwaysExcludedV6AdapterTokens {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func isExcludedV6Adapter(alias, desc string) bool {
+	if isAlwaysExcludedV6Adapter(alias, desc) {
+		return true
+	}
 	lower := strings.ToLower(alias + " " + desc)
-	for _, tok := range excludedV6AdapterTokens {
+	for _, tok := range hostSwitchV6Tokens {
 		if strings.Contains(lower, tok) {
 			return true
 		}
@@ -213,13 +246,17 @@ func isExcludedV6Adapter(alias, desc string) bool {
 }
 
 func filterAndSortV6Candidates(cands []v6Candidate) []core.V6AddressInfo {
+	return filterAndSortV6CandidatesWithFilter(cands, isExcludedV6Adapter)
+}
+
+func filterAndSortV6CandidatesWithFilter(cands []v6Candidate, excludeFn func(alias, desc string) bool) []core.V6AddressInfo {
 	type scored struct {
 		info              core.V6AddressInfo
 		preferredLifetime uint32
 	}
 	var kept []scored
 	for _, c := range cands {
-		if isExcludedV6Adapter(c.alias, c.desc) {
+		if excludeFn != nil && excludeFn(c.alias, c.desc) {
 			continue
 		}
 		if !c.addr.IsValid() || !c.addr.Is6() {
@@ -291,9 +328,6 @@ func (p *WindowsProbe) enumerateGlobalV6() ([]core.V6AddressInfo, error) {
 		}
 		alias := a.FriendlyName()
 		desc := a.Description()
-		if isExcludedV6Adapter(alias, desc) {
-			continue
-		}
 		for u := a.FirstUnicastAddress; u != nil; u = u.Next {
 			ip := u.Address.IP()
 			if ip == nil {
@@ -314,7 +348,34 @@ func (p *WindowsProbe) enumerateGlobalV6() ([]core.V6AddressInfo, error) {
 			})
 		}
 	}
-	return filterAndSortV6Candidates(cands), nil
+	primary := filterAndSortV6Candidates(cands)
+	if len(primary) > 0 {
+		return primary, nil
+	}
+
+	// Stage 2 fallback: if the host bridged its physical NIC onto a Hyper-V External vSwitch
+	// (e.g. "vEthernet (External)" / "Hyper-V Virtual Ethernet Adapter"), allow it ONLY if it
+	// owns an active ::/0 IPv6 default route and is not a VPN/WSL/Default Switch/Host-Only adapter.
+	routes, rErr := winipcfg.GetIPForwardTable2(windows.AF_INET6)
+	if rErr != nil {
+		return primary, nil
+	}
+	defaultV6IfIdx := make(map[int]bool)
+	for _, rt := range routes {
+		if rt.DestinationPrefix.PrefixLength == 0 {
+			defaultV6IfIdx[int(rt.InterfaceIndex)] = true
+		}
+	}
+	if len(defaultV6IfIdx) == 0 {
+		return primary, nil
+	}
+	var gwCands []v6Candidate
+	for _, c := range cands {
+		if defaultV6IfIdx[c.ifIndex] {
+			gwCands = append(gwCands, c)
+		}
+	}
+	return filterAndSortV6CandidatesWithFilter(gwCands, isAlwaysExcludedV6Adapter), nil
 }
 
 func (p *WindowsProbe) probeDomesticDNS(stableV6 netip.Addr, port uint16) (float64, bool) {
