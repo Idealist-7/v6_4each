@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -382,4 +383,88 @@ func TestSelfHealingRoutingAndBestRelaySelection(t *testing.T) {
 	if gotMode != core.RouteRelayed || gotRelay != "fast" || gotHops != 1 {
 		t.Fatalf("expected stale RouteDirect to heal onto lowest-cost relay 'fast' (1 hop), got mode=%s relay=%s hops=%d", gotMode, gotRelay, gotHops)
 	}
+}
+
+func TestAsymmetricOneWayDirectNotPromotedToPunched(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	privA, pubA := genPair(t)
+	privB, pubB := genPair(t)
+	tA := NewPureIPv6Transport(hub)
+	tB := NewPureIPv6Transport(hub)
+	defer tA.Close()
+	defer tB.Close()
+
+	lo := netip.IPv6Loopback()
+	descA := core.PeerDescriptor{PeerID: "A", Name: "Me", PubKeyB64: base64.StdEncoding.EncodeToString(pubA[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.1")}
+	descB := core.PeerDescriptor{PeerID: "B", Name: "player", PubKeyB64: base64.StdEncoding.EncodeToString(pubB[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.2")}
+	if err := tA.Start(context.Background(), lo, 0, privA, descA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.Start(context.Background(), lo, 0, privB, descB); err != nil {
+		t.Fatal(err)
+	}
+	descA.Port = tA.BoundPort()
+	descB.Port = tB.BoundPort()
+
+	// Drop A -> B at B while allowing B -> A to reach A cleanly (one-way asymmetric failure).
+	tagA := TagFromPubKey(pubA)
+	tB.mu.Lock()
+	tB.testDropDirect = map[PeerTag]bool{tagA: true}
+	tB.mu.Unlock()
+
+	if err := tA.UpsertPeer(descB); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.UpsertPeer(descA); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send additional punches/data from B -> A so A definitely observes direct RX from B.
+	for i := 0; i < 3; i++ {
+		_ = tB.TriggerPunch("A")
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	peersA := tA.Peers()
+	if len(peersA) != 1 {
+		t.Fatalf("expected 1 peer on A, got %d", len(peersA))
+	}
+	if peersA[0].Telemetry.RouteMode == core.RoutePunched || peersA[0].Telemetry.RouteMode == core.RouteDirect {
+		t.Fatalf("one-way direct traffic must NOT falsely promote to %s", peersA[0].Telemetry.RouteMode)
+	}
+	if peersA[0].Telemetry.RxPackets == 0 {
+		t.Fatalf("expected A to have received B's one-way punch frames")
+	}
+
+	// Advance punchStartedAt past diagnostic delay and verify clear one-way diagnostic hint.
+	tA.mu.Lock()
+	if s := tA.peersByID["B"]; s != nil {
+		s.punchStartedAt = time.Now().Add(-3 * time.Second)
+	}
+	tA.mu.Unlock()
+	peersA = tA.Peers()
+	if peersA[0].Telemetry.DiagCode != "asymmetric_direct_oneway" || !strings.Contains(peersA[0].Telemetry.DiagHint, "单向") && !strings.Contains(peersA[0].Telemetry.DiagHint, "回包未到达对方") {
+		t.Fatalf("expected asymmetric_direct_oneway diagnostic, got code=%q hint=%q", peersA[0].Telemetry.DiagCode, peersA[0].Telemetry.DiagHint)
+	}
+	pingRep, err := tA.PingPeer(context.Background(), "B", 1)
+	if err != nil || pingRep.Received != 0 {
+		t.Fatalf("expected PingPeer 0 received during one-way drop, got rep=%+v err=%v", pingRep, err)
+	}
+
+	// Restore A -> B path and confirm bidirectional handshake establishes RoutePunched cleanly.
+	tB.mu.Lock()
+	tB.testDropDirect[tagA] = false
+	tB.mu.Unlock()
+	_ = tA.TriggerPunch("B")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		pa := tA.Peers()[0].Telemetry.RouteMode
+		pb := tB.Peers()[0].Telemetry.RouteMode
+		if (pa == core.RoutePunched || pa == core.RouteDirect) && (pb == core.RoutePunched || pb == core.RouteDirect) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("expected bidirectional handshake to recover after A->B unblocked, A=%s B=%s", tA.Peers()[0].Telemetry.RouteMode, tB.Peers()[0].Telemetry.RouteMode)
 }

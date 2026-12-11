@@ -175,11 +175,11 @@ func TestDegradedDirectBypassAndAntiFlap(t *testing.T) {
 		t.Fatalf("expected bypassed relay via D at +11s, got mode=%s bypassed=%v via=%s", bSess.routeMode, bSess.bypassed, bSess.relayViaID)
 	}
 	// Anti-flap hold-down: direct packet arriving 5s after switch must NOT immediately flip back.
-	if tr.needsFrameTransitionLocked(bSess, bSess.endpoint, "", tBypass.Add(5*time.Second)) {
+	if tr.needsFrameTransitionLocked(bSess, bSess.endpoint, "", true, tBypass.Add(5*time.Second)) {
 		t.Fatal("expected 20s hold-down to block immediate flip-back from bypassed relay")
 	}
 	// After 21s hold-down expires, direct packet may re-promote cleanly.
-	if !tr.needsFrameTransitionLocked(bSess, bSess.endpoint, "", tBypass.Add(21*time.Second)) {
+	if !tr.needsFrameTransitionLocked(bSess, bSess.endpoint, "", true, tBypass.Add(21*time.Second)) {
 		t.Fatal("expected direct promotion to become eligible after 20s hold-down")
 	}
 	tr.mu.RUnlock()

@@ -221,4 +221,23 @@ func TestBuildPreflightItemsLANAndCarrierPool(t *testing.T) {
 	if !foundPoolWarn || !foundAnchorOK {
 		t.Fatalf("expected carrier_pool warn and lan_anchor ok, got %+v", items2)
 	}
+
+	// 3. Different TempV6 from StableV6 shows browser/speedtest temporary egress note in ipv6 detail
+	repDualV6 := core.SelfProbeReport{
+		HasGlobalV6: true,
+		StableV6:    "2409:8a4c:c15:5d51:bec0:7605:d768:cc1a",
+		TempV6:      "2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38",
+		CarrierHint: "中国移动宽带",
+		OutboundOK:  true,
+	}
+	items3, _ := buildPreflightItems(repDualV6, core.EngineStatus{}, nil, nil)
+	foundTempNote := false
+	for _, it := range items3 {
+		if it.ID == "ipv6" && strings.Contains(it.Detail, repDualV6.StableV6) && strings.Contains(it.Detail, repDualV6.TempV6) {
+			foundTempNote = true
+		}
+	}
+	if !foundTempNote {
+		t.Fatalf("expected ipv6 preflight detail to mention TempV6 (%s), got %+v", repDualV6.TempV6, items3)
+	}
 }

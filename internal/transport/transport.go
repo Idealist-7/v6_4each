@@ -96,6 +96,7 @@ type peerSession struct {
 	punchStartedAt      time.Time
 	punchSent           uint64
 	punchAcked          uint64
+	directConfirmed     bool
 	vipConflict         bool
 	suggestedVIP        string
 	conflictReason      string
@@ -465,6 +466,7 @@ func (t *PureIPv6Transport) Start(ctx context.Context, localStableV6 netip.Addr,
 		}
 		s.reasm = NewReassembler()
 		s.routeMode = core.RouteUnknown
+		s.directConfirmed = false
 		s.relayViaID = ""
 		s.relayPath = nil
 		s.relayHops = 0
@@ -579,6 +581,7 @@ func (t *PureIPv6Transport) Rebind(ctx context.Context, newStableV6 netip.Addr, 
 	now := time.Now()
 	for _, s := range t.peersByID {
 		t.refreshPeerNetworkContextLocked(s)
+		s.directConfirmed = false
 		if s.routeMode == core.RouteUnreachable {
 			s.routeMode = core.RouteUnknown
 		}
@@ -702,12 +705,16 @@ func (t *PureIPv6Transport) upsertPeerInternal(desc core.PeerDescriptor, allowQu
 		old.desc = desc
 		old.pubKey = pub
 		if !(old.endpoint.IsValid() && old.endpoint.Addr().Is4() && (old.routeMode == core.RouteDirect || old.routeMode == core.RoutePunched)) {
-			old.endpoint = initEP
+			if old.endpoint != initEP {
+				old.endpoint = initEP
+				old.directConfirmed = false
+			}
 		}
 		t.refreshPeerNetworkContextLocked(old)
 		old.punchStartedAt = now
 		if old.routeMode == core.RouteUnreachable {
 			old.routeMode = core.RouteUnknown
+			old.directConfirmed = false
 		}
 		old.vipConflict = conflict
 		if conflict {
@@ -841,6 +848,7 @@ func (t *PureIPv6Transport) TriggerPunch(peerID string) error {
 	}
 	now := time.Now()
 	s.punchStartedAt = now
+	s.directConfirmed = false
 	s.bypassed = false
 	s.degradedSince = time.Time{}
 	if s.routeMode == core.RouteUnreachable {
@@ -1471,13 +1479,13 @@ func (t *PureIPv6Transport) shouldIgnoreRoamToV6Locked(sess *peerSession, remote
 	return !lanSeen.IsZero() && now.Sub(lanSeen) < relayFallbackThresh
 }
 
-func (t *PureIPv6Transport) needsFrameTransitionLocked(sess *peerSession, remoteAP netip.AddrPort, prevHopID string, now time.Time) bool {
+func (t *PureIPv6Transport) needsFrameTransitionLocked(sess *peerSession, remoteAP netip.AddrPort, prevHopID string, bidirProof bool, now time.Time) bool {
 	viaRelay := prevHopID != ""
+	confirmed := sess.directConfirmed || bidirProof
 	roamed := !viaRelay && remoteAP.IsValid() && remoteAP != sess.endpoint && !t.shouldIgnoreRoamToV6Locked(sess, remoteAP, now)
-	needDirectPromote := !viaRelay && (sess.routeMode == core.RouteUnknown || sess.routeMode == core.RouteRelayed || sess.routeMode == core.RouteUnreachable)
-	if needDirectPromote && sess.routeMode == core.RouteRelayed && sess.bypassed && now.Sub(sess.lastRouteSwitchAt) < routeHoldDownDur {
-		needDirectPromote = false
-	}
+	inBypassHoldDown := sess.routeMode == core.RouteRelayed && sess.bypassed && now.Sub(sess.lastRouteSwitchAt) < routeHoldDownDur
+	needConfirmMark := bidirProof && !sess.directConfirmed && !inBypassHoldDown
+	needDirectPromote := !viaRelay && confirmed && !inBypassHoldDown && (sess.routeMode == core.RouteUnknown || sess.routeMode == core.RouteRelayed || sess.routeMode == core.RouteUnreachable)
 	// Symmetric failover: if the peer is reaching us via relay and we have seen no direct packet from it
 	// for >= relayFallbackThresh (or ever), switch our return path to prevHopID immediately so both sides
 	// converge on the live relay hop without waiting 30s for a stale relay/direct timeout.
@@ -1490,12 +1498,15 @@ func (t *PureIPv6Transport) needsFrameTransitionLocked(sess *peerSession, remote
 		((sess.routeMode == core.RouteDirect || sess.routeMode == core.RoutePunched) && directCold))
 	needSelfPEX := sess.pendingSelfPEX && sess.routeMode != core.RouteUnknown && sess.routeMode != core.RouteUnreachable
 	needVIPSuggest := sess.vipConflict && sess.suggestedVIP != "" && now.Sub(sess.lastSuggestSent) >= 6*time.Second && sess.routeMode != core.RouteUnknown && sess.routeMode != core.RouteUnreachable
-	return roamed || needDirectPromote || needRelayAdopt || needSelfPEX || needVIPSuggest
+	return roamed || needConfirmMark || needDirectPromote || needRelayAdopt || needSelfPEX || needVIPSuggest
 }
 
-func (t *PureIPv6Transport) applyFrameTransitionLocked(sess *peerSession, remoteAP netip.AddrPort, prevHopID string, now time.Time) bool {
+func (t *PureIPv6Transport) applyFrameTransitionLocked(sess *peerSession, remoteAP netip.AddrPort, prevHopID string, bidirProof bool, now time.Time) bool {
 	viaRelay := prevHopID != ""
 	notifyChange := false
+	if bidirProof && !sess.directConfirmed {
+		sess.directConfirmed = true
+	}
 	if !viaRelay && remoteAP.IsValid() && remoteAP != sess.endpoint && !t.shouldIgnoreRoamToV6Locked(sess, remoteAP, now) {
 		wasV6 := sess.endpoint.IsValid() && sess.endpoint.Addr().Is6()
 		oldEP := sess.endpoint
@@ -1522,7 +1533,7 @@ func (t *PureIPv6Transport) applyFrameTransitionLocked(sess *peerSession, remote
 		}
 		notifyChange = true
 	}
-	canDirectPromote := !viaRelay && (sess.routeMode == core.RouteUnknown || sess.routeMode == core.RouteRelayed || sess.routeMode == core.RouteUnreachable)
+	canDirectPromote := !viaRelay && sess.directConfirmed && (sess.routeMode == core.RouteUnknown || sess.routeMode == core.RouteRelayed || sess.routeMode == core.RouteUnreachable)
 	if canDirectPromote && sess.routeMode == core.RouteRelayed && sess.bypassed && now.Sub(sess.lastRouteSwitchAt) < routeHoldDownDur {
 		canDirectPromote = false
 	}
@@ -1807,14 +1818,15 @@ func (t *PureIPv6Transport) handleRawFrame(pkt []byte, remoteAP netip.AddrPort, 
 		t.router.ClearNextHopFailed(sess.desc.PeerID, prevHopID)
 	}
 
+	bidirProof := prevHopID == "" && (msgType == msgPunchAck || msgType == msgPingAck)
 	t.mu.RLock()
-	needSlowPath := t.needsFrameTransitionLocked(sess, remoteAP, prevHopID, now)
+	needSlowPath := t.needsFrameTransitionLocked(sess, remoteAP, prevHopID, bidirProof, now)
 	t.mu.RUnlock()
 
 	notifyChange := false
 	if needSlowPath {
 		t.mu.Lock()
-		notifyChange = t.applyFrameTransitionLocked(sess, remoteAP, prevHopID, now)
+		notifyChange = t.applyFrameTransitionLocked(sess, remoteAP, prevHopID, bidirProof, now)
 		t.mu.Unlock()
 	}
 
@@ -1834,6 +1846,8 @@ func (t *PureIPv6Transport) handleRawFrame(pkt []byte, remoteAP netip.AddrPort, 
 		ep := sess.endpoint
 		sc := sess.crypto
 		pub := sess.pubKey
+		needBidirProbe := prevHopID == "" && !sess.directConfirmed && !sess.vipConflict
+		lastPunch := sess.lastPunchSent
 		t.mu.RUnlock()
 		replyEP := ep
 		if prevHopID == "" && remoteAP.IsValid() {
@@ -1847,6 +1861,26 @@ func (t *PureIPv6Transport) handleRawFrame(pkt []byte, remoteAP netip.AddrPort, 
 			txFramePool.Put(bufPtr)
 			if err == nil {
 				sess.recordTx(n, time.Now())
+			}
+			// While bidirectional direct proof (msgPunchAck/msgPingAck) is not yet observed,
+			// immediately fire our own msgPunch back to replyEP so symmetric pairs confirm in 1 RTT
+			// without falsely reporting one-way packets as RoutePunched.
+			if needBidirProbe && (lastPunch.IsZero() || now.Sub(lastPunch) >= 120*time.Millisecond) {
+				t.mu.Lock()
+				if !sess.directConfirmed && (sess.lastPunchSent.IsZero() || now.Sub(sess.lastPunchSent) >= 120*time.Millisecond) {
+					punchPayload := makePunchPayload(sess)
+					sess.lastPunchSent = now
+					t.mu.Unlock()
+					pBuf := txFramePool.Get().(*[8192]byte)
+					punchFrame := SealInto(pBuf[:0], sc, msgPunch, localTag, pub, 0, false, punchPayload)
+					pn, pErr := writeFrameToAddr(conn, lanConn, punchFrame, replyEP)
+					txFramePool.Put(pBuf)
+					if pErr == nil {
+						sess.recordTx(pn, time.Now())
+					}
+				} else {
+					t.mu.Unlock()
+				}
 			}
 		}
 	case msgPunchAck:
@@ -2083,6 +2117,7 @@ func (t *PureIPv6Transport) emitIdleKeepaliveAndPEXLocked(s *peerSession, peerTo
 func (t *PureIPv6Transport) switchToRelayOrRepunchLocked(s *peerSession, now time.Time, reason string) bool {
 	selfID := t.selfPeerIDLocked()
 	localDirect := t.collectLocalDirectLocked(now)
+	s.directConfirmed = false
 	if plan, ok := t.router.ComputeBestPath(selfID, s.desc.PeerID, localDirect, t.routingCfg.MaxRelayHops, now); ok {
 		s.routeMode = core.RouteRelayed
 		s.relayViaID = plan.NextHopID
@@ -2145,6 +2180,7 @@ func (t *PureIPv6Transport) tickMaintenance(now time.Time) {
 					notify = true
 				} else {
 					s.routeMode = core.RouteUnreachable
+					s.directConfirmed = false
 					t.log.Warn("punch circuit breaker tripped (120s); halting probes to avoid scanner behavior", "peer", s.desc.PeerID)
 					notify = true
 				}
@@ -2234,6 +2270,7 @@ func (t *PureIPv6Transport) tickMaintenance(now time.Time) {
 						s.degradedSince = now
 					} else if now.Sub(s.degradedSince) >= degradedSustainDur {
 						s.routeMode = core.RouteRelayed
+						s.directConfirmed = false
 						s.relayViaID = plan.NextHopID
 						s.relayPath = plan.FullPath
 						s.relayHops = plan.RelayHops
