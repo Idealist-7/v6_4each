@@ -225,7 +225,7 @@ func (p *WindowsProbe) DetectConflicts(_ context.Context) (core.ConflictReport, 
 				cr.ProxyName = alias
 			}
 			cr.Recommendations = append(cr.Recommendations,
-				fmt.Sprintf("检测到「%s」(%s, metric %d) 优先接管 IPv4 默认路由；可保持代理继续运行（不影响 Claude/AI），建议开启 sendto_redirect 或复制 Clash 绕过规则。", alias, ipv4, a.Ipv4Metric))
+				fmt.Sprintf("检测到「%s」(%s, metric %d) 优先接管 IPv4 默认路由；可保持代理继续运行（不影响正常工作与外网代理），建议开启 sendto_redirect 或复制 Clash 绕过规则。", alias, ipv4, a.Ipv4Metric))
 		}
 		if isV6Conflict {
 			cr.HasIPv6TunConflict = true
