@@ -382,7 +382,26 @@ func (t *PureIPv6Transport) sendEncryptedLocked(s *peerSession, msgType byte, pl
 				frame = SealRelayInto(outerPtr[:0], rp.crypto, t.localTag, rp.pubKey, s.tag, frame)
 			}
 			dst = rp.endpoint
+			if tc, allowUDP := t.chooseTCPConnForSessionLocked(rp, time.Now()); tc != nil {
+				if tc.sendFrame(frame, true) {
+					s.recordTx(len(frame), time.Now())
+					return nil
+				}
+				if !allowUDP {
+					return nil
+				}
+			}
 		}
+	} else if tc, allowUDP := t.chooseTCPConnForSessionLocked(s, time.Now()); tc != nil {
+		if tc.sendFrame(frame, true) {
+			s.recordTx(len(frame), time.Now())
+			return nil
+		}
+		if !allowUDP {
+			return nil
+		}
+	} else if !allowUDP {
+		return errors.New("ipv6 tcp link not ready")
 	}
 	n, err := writeFrameToAddr(t.conn, t.lanConn, frame, dst)
 	if err == nil {

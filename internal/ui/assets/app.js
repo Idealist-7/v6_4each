@@ -357,6 +357,7 @@
       listen_port: Number($("inpListenPort").value || 0),
       active_game_id: gameId,
       bridge_mode: $("selBridgeMode").value || "auto",
+      transport_proto: $("selTransportProto")?.value || "auto",
       mtu_mode: $("selMTUMode").value || "auto",
       dry_run: $("inpDryRun").checked,
     };
@@ -392,6 +393,7 @@
     }
     if (room.listen_port) $("inpListenPort").value = String(room.listen_port);
     if (room.bridge_mode) $("selBridgeMode").value = room.bridge_mode;
+    if (room.transport_proto && $("selTransportProto")) $("selTransportProto").value = room.transport_proto;
     if (room.mtu_mode) $("selMTUMode").value = room.mtu_mode;
 
     // Safeguard: never overwrite user's explicit Dry-Run choice on subsequent SSE/polling frames.
@@ -540,6 +542,7 @@
     const dc = tel?.diag_code || "";
     if (m === "direct" || m === "punched") {
       if (tk === "lan_v4") return { text: "局域网直连", cls: "good" };
+      if (tk === "ipv6_tcp") return { text: "TCP 加密直连", cls: "good" };
       return m === "direct" ? { text: "零跳直连", cls: "good" } : { text: "打洞直连", cls: "good" };
     }
     if (m === "relayed") {
@@ -566,6 +569,25 @@
     syncQuickToggleCard("cardQuickRelay", Boolean(rcfg.allow_relay), false);
     const mode = !rcfg.allow_relay ? "direct" : (rcfg.auto_bypass_degraded ? "bypass" : "mesh");
     setModeSlider(mode);
+    const tp = rcfg.transport_proto || "auto";
+    if ($("selTransportProto") && document.activeElement !== $("selTransportProto")) {
+      $("selTransportProto").value = tp;
+    }
+    if ($("lblTransportBadge") && $("lblTransportMode")) {
+      if (tp === "tcp") {
+        $("lblTransportBadge").textContent = "IPv6 TCP";
+        $("lblTransportBadge").className = "micro-pill good";
+        $("lblTransportMode").textContent = "强制 TCP · 抗限速/文件";
+      } else if (tp === "udp") {
+        $("lblTransportBadge").textContent = "纯 UDP";
+        $("lblTransportBadge").className = "micro-pill";
+        $("lblTransportMode").textContent = "仅 UDP · 最低游戏延迟";
+      } else {
+        $("lblTransportBadge").textContent = "自动双模";
+        $("lblTransportBadge").className = "micro-pill good";
+        $("lblTransportMode").textContent = "UDP 优先 · TCP 兜底";
+      }
+    }
     $("statMaxHops").textContent = String(rcfg.max_relay_hops || 2);
     const rateTxt = rcfg.relay_rate_limit_kbps > 0 ? `${rcfg.relay_rate_limit_kbps} Kbps` : "不限速";
     $("lblMeshGroupSub").textContent = `${rcfg.allow_relay ? `全互联直连 + ≤${rcfg.max_relay_hops}跳中继` : "纯零跳直连"} · ${rateTxt}`;
@@ -996,12 +1018,15 @@
     else { qTag.textContent = "待检测"; qTag.className = "micro-pill"; }
 
     // Top-right status check indicator
-    const hasConflict = Boolean(probe.conflicts?.has_tun_conflict);
+    const hasV4Conflict = Boolean(probe.conflicts?.has_tun_conflict);
+    const hasV6Conflict = Boolean(probe.conflicts?.has_ipv6_tun_conflict);
+    const hasConflict = hasV4Conflict || hasV6Conflict;
     const hasPoolAlert = Array.isArray(st.peers) && st.peers.some((p) => p.telemetry?.diag_code === "same_carrier_pool_isolation" && p.telemetry?.route_mode !== "relayed");
     $("btnProbe").classList.toggle("warn", hasConflict || hasPoolAlert || (!probe.has_global_v6 && !probe.lan_only_capable));
     $("conflictNotice").classList.toggle("hidden", !hasConflict);
+    $("btnFixConflict")?.classList.toggle("hidden", !hasV4Conflict);
     if (hasConflict) {
-      $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 低跃点冲突`;
+      $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 路由共存提示（无需关闭 Claude/AI 代理）`;
     }
     syncDryRunUI(st);
 
@@ -1011,7 +1036,7 @@
     renderGameMismatch(st);
 
     // Row 2, Row 3 & Tools Menu Live Summaries
-    $("lblRelayPortSub").textContent = st.room?.listen_port ? `UDP ${st.room.listen_port}` : "UDP 随机端口";
+    $("lblRelayPortSub").textContent = st.room?.listen_port ? `UDP/TCP ${st.room.listen_port}` : "UDP/TCP 随机端口";
     $("lblActiveGame").textContent = st.active_game?.name || "通用局域网模式";
     $("lblActiveGameSub").textContent = `MTU ${st.nic?.mtu || 1500} · ${st.active_bridge || st.room?.bridge_mode || "auto"}`;
     const fwCnt = (fw.active_rules || []).length;
@@ -1053,7 +1078,7 @@
   }
 
   async function saveRoutingNow(patch = {}) {
-    const cur = state.status?.routing || { allow_relay: true, auto_bypass_degraded: false, max_relay_hops: 2, relay_rate_limit_kbps: 0 };
+    const cur = state.status?.routing || { allow_relay: true, auto_bypass_degraded: false, max_relay_hops: 2, relay_rate_limit_kbps: 0, transport_proto: $("selTransportProto")?.value || "auto" };
     const payload = { ...cur, ...patch };
     const res = await api("/api/routing/config", { method: "POST", body: JSON.stringify(payload) });
     state.routingDirty = false;
@@ -1286,6 +1311,25 @@
     };
     $("btnCopyJoinCode")?.addEventListener("click", doCopyJoinCode);
     $("btnCopyCodeLink")?.addEventListener("click", doCopyJoinCode);
+    $("btnPasteJoinCode")?.addEventListener("click", async () => {
+      try {
+        if (!navigator.clipboard?.readText) return toast("当前环境不支持读取剪贴板，请在输入框 Ctrl+V", "warn");
+        const txt = (await navigator.clipboard.readText() || "").trim();
+        if (!txt) return toast("剪贴板为空", "warn");
+        $("inpPeerCode").value = txt;
+        if (txt.startsWith("v6e://")) {
+          await doAddPeer();
+        } else {
+          $("inpPeerCode").focus();
+          toast("已粘贴内容，请确认格式后点击「加入」", "info");
+        }
+      } catch (_) {
+        toast("剪贴板权限受限，请直接在下方输入框 Ctrl+V", "warn");
+      }
+    });
+    $("cardQuickTransport")?.addEventListener("click", () => {
+      openToolDrawer("dp-network", "网络与传输设置");
+    });
     $("txtJoinCode")?.addEventListener("click", () => {
       const el = $("txtJoinCode");
       if (!el.value.trim()) return toast("请先启动组网生成 v6e:// 加入码", "warn");
@@ -1353,10 +1397,26 @@
       if (state.status?.running) await restartEngineWithCurrentConfig();
       else toast("已切回真实 WinTun 网卡", "ok");
     });
+    $("btnCopyClashRule")?.addEventListener("click", async () => {
+      const rule = "tun:\n  route-exclude-address:\n    - 10.66.0.0/16\n    - 224.0.0.0/4\n    - 255.255.255.255/32\n";
+      await copyText(rule, $("btnCopyClashRule"), "Clash/Mihomo 共存绕过规则");
+    });
     $("btnFixConflict").addEventListener("click", async () => {
       $("selBridgeMode").value = "sendto_redirect";
       if (state.status?.running) await restartEngineWithCurrentConfig();
       else toast("已切换广播桥接为 sendto_redirect", "ok");
+    });
+    $("selTransportProto")?.addEventListener("change", async () => {
+      const proto = $("selTransportProto").value || "auto";
+      if (state.status?.running) {
+        try {
+          await saveRoutingNow({ transport_proto: proto });
+          toast(`传输协议已实时切换为：${proto === "tcp" ? "IPv6 TCP" : (proto === "udp" ? "纯 UDP" : "自动双模")}`, "ok");
+          await refreshStatus();
+        } catch (err) { toast(err.message, "err"); }
+      } else {
+        renderRoutingControls({ ...(state.status?.routing || { allow_relay: true, max_relay_hops: 2, relay_rate_limit_kbps: 0 }), transport_proto: proto });
+      }
     });
     $("btnApplyVIPSuggest").addEventListener("click", async () => {
       try {
@@ -1512,6 +1572,7 @@
           auto_bypass_degraded: $("chkAutoBypass").checked,
           max_relay_hops: state.selectedHops,
           relay_rate_limit_kbps: rate,
+          transport_proto: $("selTransportProto")?.value || "auto",
         });
         toast(limOn ? `路由策略已保存（限速 ${rate} Kbps）` : "路由策略已保存（不限速）", "ok");
         await refreshStatus();

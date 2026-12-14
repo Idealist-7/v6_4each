@@ -200,8 +200,23 @@ func (e *Engine) UpdateRoutingConfig(_ context.Context, cfg ResolvedRoutingConfi
 	e.cfg.AutoBypassDegraded = &bypass
 	e.cfg.MaxRelayHops = cfg.MaxRelayHops
 	e.cfg.RelayRateLimitKbps = &limit
+	if cfg.TransportProto != "" {
+		e.cfg.TransportProto = NormalizeTransportProto(cfg.TransportProto)
+		if e.localDesc.PeerID != "" {
+			e.localDesc.TransportProto = e.cfg.TransportProto
+		}
+	}
 	resolved := ResolveRoutingConfig(e.cfg)
+	localDesc := e.localDesc
 	e.mu.Unlock()
+
+	if e.deps.Signaler != nil && cfg.TransportProto != "" && localDesc.PeerID != "" {
+		if code, err := e.deps.Signaler.EncodeJoinCode(localDesc); err == nil {
+			e.mu.Lock()
+			e.joinCode = code
+			e.mu.Unlock()
+		}
+	}
 
 	if e.deps.Transport != nil {
 		e.deps.Transport.UpdateRoutingConfig(resolved)

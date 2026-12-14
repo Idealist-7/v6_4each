@@ -352,9 +352,10 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 		PubKeyB64:   base64.StdEncoding.EncodeToString(e.pubKey[:]),
 		StableV6:    stableV6,
 		Port:        cfg.ListenPort,
-		VirtualIP:   cfg.LocalVIP,
-		InboundOpen: rep.InboundUDP,
-		RoomID:      cfg.RoomID,
+		VirtualIP:      cfg.LocalVIP,
+		InboundOpen:    rep.InboundUDP,
+		TransportProto: NormalizeTransportProto(cfg.TransportProto),
+		RoomID:         cfg.RoomID,
 		Role:        cfg.Role,
 		GameID:      cfg.ActiveGameID,
 	}
@@ -801,6 +802,7 @@ func (e *Engine) ConfigureGenericGame(ctx context.Context, broadcastAll bool, cu
 			Name:               "通用局域网模式 (全部游戏 / 自定义)",
 			VersionHint:        "红警2 / 帝国时代 / 星际 / 求生之路等通用 IPv4 局域网",
 			AllowMulticast:     true,
+			MulticastEndpoints: []string{"224.0.2.60:4445", "224.0.0.167:53317"},
 			VirtualMTU:         DefaultVirtualMTU,
 			BroadcastDirection: BcastBidirectional,
 			MinSubnetPrefix:    16,
@@ -810,6 +812,9 @@ func (e *Engine) ConfigureGenericGame(ctx context.Context, broadcastAll bool, cu
 	}
 	game.BroadcastAllPorts = broadcastAll
 	game.AllowMulticast = true
+	if len(game.MulticastEndpoints) == 0 {
+		game.MulticastEndpoints = []string{"224.0.2.60:4445", "224.0.0.167:53317"}
+	}
 	if game.VirtualMTU == 0 {
 		game.VirtualMTU = DefaultVirtualMTU
 	}

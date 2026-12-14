@@ -162,6 +162,9 @@ func (t *PureIPv6Transport) computePeerDiagLocked(s *peerSession, now time.Time)
 		if s.endpoint.IsValid() && s.endpoint.Addr().Is4() {
 			return "lan_v4", "lan_direct_optimal", "同局域网内网直连（<1ms · 不经过运营商出口）"
 		}
+		if tc, _ := t.chooseTCPConnForSessionLocked(s, now); tc != nil {
+			return "ipv6_tcp", "ipv6_tcp_active", "已通过 IPv6 TCP 加密隧道直连（UDP 受限兜底或大文件传输优化）"
+		}
 		return "ipv6", "", ""
 
 	default:
