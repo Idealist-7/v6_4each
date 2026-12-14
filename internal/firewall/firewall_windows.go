@@ -25,6 +25,7 @@ const (
 	ruleVNICLANUDP    = "v6_4Each_VNIC_LAN_UDP"
 	ruleVNICLANTCP    = "v6_4Each_VNIC_LAN_TCP"
 	ruleTransportUDP  = "v6_4Each_Transport_UDP"
+	ruleTransportTCP  = "v6_4Each_Transport_TCP"
 	fwCommandTimeout  = 3 * time.Second
 )
 
@@ -205,21 +206,30 @@ func (f *WindowsFirewallProvider) ConfigureVirtualNIC(ctx context.Context, ifAli
 func replaceNonTransportRules(existing, fresh []string) []string {
 	out := append([]string(nil), fresh...)
 	for _, r := range existing {
-		if r == ruleTransportUDP {
+		if r == ruleTransportUDP || r == ruleTransportTCP {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// SyncPeerWhitelist allows inbound UDP on localUDPPort strictly for this executable
+func appendUniqueRule(rules []string, name string) []string {
+	for _, r := range rules {
+		if r == name {
+			return rules
+		}
+	}
+	return append(rules, name)
+}
+
+// SyncPeerWhitelist allows inbound UDP and TCP on localPort strictly for this executable
 // (without locking RemoteAddress so mobile hotspot IPv6 prefix roaming stays unbroken).
-func (f *WindowsFirewallProvider) SyncPeerWhitelist(ctx context.Context, localUDPPort uint16, _ []netip.Addr) error {
-	if localUDPPort == 0 {
+func (f *WindowsFirewallProvider) SyncPeerWhitelist(ctx context.Context, localPort uint16, _ []netip.Addr) error {
+	if localPort == 0 {
 		return nil
 	}
 	f.mu.RLock()
-	samePort := f.lastPort == localUDPPort
+	samePort := f.lastPort == localPort
 	exe := f.exePath
 	f.mu.RUnlock()
 	if samePort {
@@ -227,35 +237,44 @@ func (f *WindowsFirewallProvider) SyncPeerWhitelist(ctx context.Context, localUD
 	}
 
 	f.deleteRule(ctx, ruleTransportUDP)
-	args := []string{
-		"advfirewall", "firewall", "add", "rule",
-		"name=" + ruleTransportUDP,
-		"dir=in", "action=allow", "protocol=UDP",
-		"localport=" + strconv.Itoa(int(localUDPPort)),
-		"profile=any",
+	f.deleteRule(ctx, ruleTransportTCP)
+
+	portStr := strconv.Itoa(int(localPort))
+	var synced []string
+	for _, proto := range []struct {
+		name  string
+		proto string
+	}{
+		{name: ruleTransportUDP, proto: "UDP"},
+		{name: ruleTransportTCP, proto: "TCP"},
+	} {
+		args := []string{
+			"advfirewall", "firewall", "add", "rule",
+			"name=" + proto.name,
+			"dir=in", "action=allow", "protocol=" + proto.proto,
+			"localport=" + portStr,
+			"profile=any",
+		}
+		if exe != "" {
+			args = append(args, "program="+exe)
+		}
+		if _, err := runHiddenCmd(ctx, "netsh", args...); err != nil {
+			f.log.Warn("sync transport firewall rule warning (non-admin?)", "proto", proto.proto, "port", localPort, "err", err)
+			continue
+		}
+		synced = append(synced, proto.name)
 	}
-	if exe != "" {
-		args = append(args, "program="+exe)
-	}
-	if _, err := runHiddenCmd(ctx, "netsh", args...); err != nil {
-		f.log.Warn("sync transport UDP firewall rule warning (non-admin?)", "port", localUDPPort, "err", err)
+	if len(synced) == 0 {
 		return nil
 	}
 
 	f.mu.Lock()
-	f.lastPort = localUDPPort
-	has := false
-	for _, r := range f.activeRules {
-		if r == ruleTransportUDP {
-			has = true
-			break
-		}
-	}
-	if !has {
-		f.activeRules = append(f.activeRules, ruleTransportUDP)
+	f.lastPort = localPort
+	for _, r := range synced {
+		f.activeRules = appendUniqueRule(f.activeRules, r)
 	}
 	f.mu.Unlock()
-	f.log.Info("synced Windows Firewall program UDP allow rule", "port", localUDPPort)
+	f.log.Info("synced Windows Firewall program UDP/TCP allow rules", "port", localPort, "rules", synced)
 	return nil
 }
 
@@ -265,6 +284,7 @@ func (f *WindowsFirewallProvider) Cleanup(ctx context.Context) error {
 	f.deleteRule(ctx, ruleVNICLANUDP)
 	f.deleteRule(ctx, ruleVNICLANTCP)
 	f.deleteRule(ctx, ruleTransportUDP)
+	f.deleteRule(ctx, ruleTransportTCP)
 
 	f.mu.Lock()
 	f.activeRules = nil

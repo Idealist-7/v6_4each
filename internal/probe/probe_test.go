@@ -206,3 +206,16 @@ func TestParseSTUNMappedAddressXorAndLegacy(t *testing.T) {
 		t.Fatalf("MAPPED-ADDRESS fallback mismatch: got (%v, %d, ok=%v)", gotIP, gotPort, ok)
 	}
 }
+
+func TestClassifyConflictAdapterCoexistence(t *testing.T) {
+	// FlClash / Mihomo taking IPv4 (metric 0) + IPv6 ::/0 default routes
+	isTun, v4Conf, v6Conf := classifyConflictAdapter("FlClash", "Clash Meta TUN", "198.18.0.1", 0, true, true)
+	if !isTun || !v4Conf || !v6Conf {
+		t.Fatalf("expected FlClash v4+v6 conflict flagged, got isTun=%v v4=%v v6=%v", isTun, v4Conf, v6Conf)
+	}
+	// Physical Wi-Fi adapter with default v6 route must NOT be flagged as IPv6 TUN conflict
+	isTun2, v4Conf2, v6Conf2 := classifyConflictAdapter("WLAN", "Intel Wi-Fi 6E AX211", "192.168.31.236", 25, true, true)
+	if isTun2 || v4Conf2 || v6Conf2 {
+		t.Fatalf("physical WLAN must not trigger TUN conflict, got isTun=%v v4=%v v6=%v", isTun2, v4Conf2, v6Conf2)
+	}
+}

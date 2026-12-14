@@ -172,20 +172,27 @@ func (p *WindowsProbe) InspectLocal(ctx context.Context, bindPort uint16) (core.
 	return rep, nil
 }
 
-// DetectConflicts inspects active IPv4 adapters and routes for low-metric virtual/TUN/VPN/accelerator
-// adapters that hijack Windows default 255.255.255.255 limited broadcast routing.
+// DetectConflicts inspects active IPv4 & IPv6 routes for low-metric virtual/TUN/VPN/accelerator
+// adapters that hijack Windows default 255.255.255.255 limited broadcast or ::/0 IPv6 routing.
 func (p *WindowsProbe) DetectConflicts(_ context.Context) (core.ConflictReport, error) {
 	var cr core.ConflictReport
 	adapters, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagIncludePrefix)
 	if err != nil {
 		return cr, fmt.Errorf("GetAdaptersAddresses: %w", err)
 	}
-	routes, _ := winipcfg.GetIPForwardTable2(windows.AF_INET)
+	routes4, _ := winipcfg.GetIPForwardTable2(windows.AF_INET)
+	routes6, _ := winipcfg.GetIPForwardTable2(windows.AF_INET6)
 
-	defaultRouteLUIDs := make(map[winipcfg.LUID]bool)
-	for _, r := range routes {
+	defaultV4LUIDs := make(map[winipcfg.LUID]bool)
+	for _, r := range routes4 {
 		if r.DestinationPrefix.PrefixLength == 0 {
-			defaultRouteLUIDs[r.InterfaceLUID] = true
+			defaultV4LUIDs[r.InterfaceLUID] = true
+		}
+	}
+	defaultV6LUIDs := make(map[winipcfg.LUID]bool)
+	for _, r := range routes6 {
+		if r.DestinationPrefix.PrefixLength == 0 {
+			defaultV6LUIDs[r.InterfaceLUID] = true
 		}
 	}
 
@@ -200,17 +207,7 @@ func (p *WindowsProbe) DetectConflicts(_ context.Context) (core.ConflictReport, 
 			continue
 		}
 		ipv4 := firstIPv4(a)
-		isTun := strings.Contains(lower, "clash") || strings.Contains(lower, "meta") ||
-			strings.Contains(lower, "mihomo") || strings.Contains(lower, "sing") ||
-			strings.Contains(lower, "v2ray") || strings.Contains(lower, "nekobox") ||
-			strings.Contains(lower, "tun") || strings.Contains(lower, "tap") ||
-			strings.Contains(lower, "wireguard") || strings.Contains(lower, "openvpn") ||
-			strings.Contains(lower, "tailscale") || strings.Contains(lower, "zerotier") ||
-			strings.Contains(lower, "uu") || strings.Contains(lower, "leigod") ||
-			strings.Contains(lower, "xunyou") || strings.Contains(lower, "vpn") ||
-			strings.Contains(lower, "wintun") || strings.HasPrefix(ipv4, "198.18.")
-		// Any virtual adapter or suspiciously low-metric (<=5) adapter taking 0.0.0.0/0 steals 255.255.255.255.
-		isConflict := (isTun || a.Ipv4Metric <= 5) && a.Ipv4Metric <= 5 && defaultRouteLUIDs[a.LUID]
+		isTun, isV4Conflict, isV6Conflict := classifyConflictAdapter(alias, desc, ipv4, a.Ipv4Metric, defaultV4LUIDs[a.LUID], defaultV6LUIDs[a.LUID])
 
 		info := core.AdapterMetricInfo{
 			InterfaceAlias:  alias,
@@ -218,20 +215,46 @@ func (p *WindowsProbe) DetectConflicts(_ context.Context) (core.ConflictReport, 
 			Metric:          int(a.Ipv4Metric),
 			IPv4:            ipv4,
 			IsTUN:           isTun,
-			IsProxyConflict: isConflict,
-			HasDefaultRoute: defaultRouteLUIDs[a.LUID],
+			IsProxyConflict: isV4Conflict || isV6Conflict,
+			HasDefaultRoute: defaultV4LUIDs[a.LUID],
 		}
 		cr.Adapters = append(cr.Adapters, info)
-		if isConflict {
+		if isV4Conflict {
 			cr.HasTunConflict = true
 			if cr.ProxyName == "" {
 				cr.ProxyName = alias
 			}
 			cr.Recommendations = append(cr.Recommendations,
-				fmt.Sprintf("检测到「%s」(%s, metric %d) 优先接管默认路由，可能拦截 255.255.255.255 游戏广播；建议切换 sendto_redirect 或暂关第三方代理/加速器。", alias, ipv4, a.Ipv4Metric))
+				fmt.Sprintf("检测到「%s」(%s, metric %d) 优先接管 IPv4 默认路由；可保持代理继续运行（不影响 Claude/AI），建议开启 sendto_redirect 或复制 Clash 绕过规则。", alias, ipv4, a.Ipv4Metric))
+		}
+		if isV6Conflict {
+			cr.HasIPv6TunConflict = true
+			if cr.ProxyName == "" {
+				cr.ProxyName = alias
+			}
+			cr.Recommendations = append(cr.Recommendations,
+				fmt.Sprintf("检测到「%s」接管全局 IPv6 默认路由 (::/0)；无需关闭整个代理，请在代理设置中仅关闭「IPv6 路由/TUN IPv6」，保留 IPv4 代理即可共存直连。", alias))
 		}
 	}
 	return cr, nil
+}
+
+func classifyConflictAdapter(alias, desc, ipv4 string, ipv4Metric uint32, hasDefaultV4, hasDefaultV6 bool) (isTun, isV4Conflict, isV6Conflict bool) {
+	lower := strings.ToLower(alias + " " + desc)
+	isTun = strings.Contains(lower, "clash") || strings.Contains(lower, "meta") ||
+		strings.Contains(lower, "mihomo") || strings.Contains(lower, "sing") ||
+		strings.Contains(lower, "v2ray") || strings.Contains(lower, "nekobox") ||
+		strings.Contains(lower, "tun") || strings.Contains(lower, "tap") ||
+		strings.Contains(lower, "wireguard") || strings.Contains(lower, "openvpn") ||
+		strings.Contains(lower, "tailscale") || strings.Contains(lower, "zerotier") ||
+		strings.Contains(lower, "uu") || strings.Contains(lower, "leigod") ||
+		strings.Contains(lower, "xunyou") || strings.Contains(lower, "vpn") ||
+		strings.Contains(lower, "wintun") || strings.HasPrefix(ipv4, "198.18.")
+	// Low-metric virtual TUN adapters taking 0.0.0.0/0 swallow 255.255.255.255 limited broadcast.
+	isV4Conflict = (isTun || ipv4Metric <= 5) && ipv4Metric <= 5 && hasDefaultV4
+	// Only flag IPv6 default-route hijack for actual proxy/TUN virtual interfaces, not physical NICs.
+	isV6Conflict = isTun && hasDefaultV6
+	return isTun, isV4Conflict, isV6Conflict
 }
 
 // ResolveAAAA queries AAAA records directly against bypassDNS (e.g. 2400:3200::1) over UDP6,
