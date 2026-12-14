@@ -372,6 +372,15 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 		}
 		err := e.deps.Transport.Start(runCtx, stableV6, bindPort, e.privKey, desc)
 		if err != nil && cfg.ListenPort == 0 && bindPort != 0 {
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-runCtx.Done():
+				timer.Stop()
+			case <-timer.C:
+				err = e.deps.Transport.Start(runCtx, stableV6, bindPort, e.privKey, desc)
+			}
+		}
+		if err != nil && cfg.ListenPort == 0 && bindPort != 0 {
 			e.log.Warn("saved port unavailable; picking new random high port", "old_port", bindPort, "err", err)
 			err = e.deps.Transport.Start(runCtx, stableV6, 0, e.privKey, desc)
 		}
@@ -1002,6 +1011,8 @@ func (e *Engine) Stop(ctx context.Context) error {
 	if e.deps.Firewall != nil {
 		_ = e.deps.Firewall.Cleanup(ctx)
 	}
+	e.persistMu.Lock()
+	e.persistMu.Unlock()
 	e.deps.Bus.Publish(Event{Topic: TopicStatusChanged, Payload: e.Status()})
 	e.log.Info("v6_4each engine stopped")
 	return nil

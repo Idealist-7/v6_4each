@@ -847,7 +847,7 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 			Name:    "IPv6 全局路由检查",
 			Level:   "warn",
 			Summary: "「" + proxyName + "」接管了默认 IPv6 路由 (::/0)",
-			Detail:  "无需关闭代理（可保持 Claude/AI 正常联网）；请在代理软件中仅关闭「IPv6 路由 / TUN IPv6」即可共存直连",
+			Detail:  "无需关闭代理（不影响正常工作与网页代理）；请在代理软件中仅关闭「IPv6 路由 / TUN IPv6」即可共存直连",
 		})
 	}
 
@@ -866,7 +866,7 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 				Name:    "局域网广播路由",
 				Level:   "ok",
 				Summary: "可与「" + proxyName + "」共存 ✓",
-				Detail:  "无需关闭代理（不影响 Claude/AI 任务）；已启用定向广播兼容，也可一键复制 Clash 绕过规则",
+				Detail:  "无需关闭代理（不影响正常工作）；已启用定向广播兼容，也可一键复制 Clash 绕过规则",
 			})
 		} else {
 			items = append(items, preflightItem{

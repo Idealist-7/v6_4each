@@ -1015,6 +1015,44 @@ html[data-theme="light"] .hero-ambient-inner { color: rgba(0, 122, 255, 0.11); }
 .pdot.warn { background: var(--amber); }
 
 /* Quick Join + Animated Ratio Bar (Row 3 Col 4) */
+.seg-mini {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  margin-top: 6px;
+  border-radius: 11px;
+  background: var(--card-2);
+  border: 1px solid var(--hairline);
+}
+.seg-pill {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.2s ease, transform 0.12s var(--ease-spring);
+}
+.seg-pill:hover { color: var(--text); }
+.seg-pill:active { transform: scale(0.96); }
+.seg-pill.active {
+  background: var(--blue);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(46, 131, 255, 0.34);
+}
+.sq-proto-sub {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .quick-join-row { display: flex; align-items: center; gap: 6px; }
 .quick-join-row input {
   flex: 1;

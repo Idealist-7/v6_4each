@@ -253,10 +253,18 @@ func (t *PureIPv6Transport) tcpAcceptLoop(ctx context.Context, ln *net.TCPListen
 			}
 			continue
 		}
+		if ctx.Err() != nil {
+			_ = conn.Close()
+			return
+		}
 		_ = conn.SetNoDelay(true)
 		_ = conn.SetKeepAlive(true)
 		_ = conn.SetKeepAlivePeriod(15 * time.Second)
-		go t.handleIncomingTCPConn(ctx, conn)
+		t.wg.Add(1)
+		go func() {
+			defer t.wg.Done()
+			t.handleIncomingTCPConn(ctx, conn)
+		}()
 	}
 }
 
@@ -339,7 +347,7 @@ func (t *PureIPv6Transport) maybeDialPeerTCPLocked(sess *peerSession, now time.T
 		return
 	}
 	ctx := t.runCtx
-	if ctx == nil {
+	if ctx == nil || ctx.Err() != nil {
 		return
 	}
 	if !t.canDialTCPTargetLocked(sess, localMode, peerMode, now) {
@@ -351,7 +359,11 @@ func (t *PureIPv6Transport) maybeDialPeerTCPLocked(sess *peerSession, now time.T
 	targetAP := netip.AddrPortFrom(sess.desc.StableV6, sess.desc.Port)
 	localIP := net.ParseIP(t.localDesc.StableV6.String())
 	peerID := sess.desc.PeerID
-	go t.dialPeerTCP(ctx, peerID, localIP, targetAP)
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.dialPeerTCP(ctx, peerID, localIP, targetAP)
+	}()
 }
 
 func (t *PureIPv6Transport) canDialTCPTargetLocked(sess *peerSession, localMode, peerMode string, now time.Time) bool {

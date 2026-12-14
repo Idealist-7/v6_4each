@@ -40,8 +40,8 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "gameMismatchNotice") || !strings.Contains(rec.Body.String(), "btnExitDryRun") {
 		t.Fatalf("expected embedded index.html to expose rule-mismatch & exit-dry-run controls")
 	}
-	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") {
-		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, and btnCopyClashRule")
+	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") {
+		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, and btnCopyClashRule")
 	}
 	if strings.Contains(rec.Body.String(), "https://") || strings.Contains(rec.Body.String(), "http://") {
 		t.Fatalf("embedded index.html must have zero external CDN references")
@@ -259,7 +259,7 @@ func TestBuildPreflightItemsLANAndCarrierPool(t *testing.T) {
 	}
 	foundV6ProxyWarn, foundV4CoexistOK := false, false
 	for _, it := range items4 {
-		if it.ID == "proxy_v6" && it.Level == "warn" && strings.Contains(it.Detail, "Claude") {
+		if it.ID == "proxy_v6" && it.Level == "warn" && strings.Contains(it.Detail, "无需关闭代理") {
 			foundV6ProxyWarn = true
 		}
 		if it.ID == "proxy" && it.Level == "ok" && strings.Contains(it.Summary, "共存") {
