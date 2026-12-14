@@ -573,19 +573,22 @@
     if ($("selTransportProto") && document.activeElement !== $("selTransportProto")) {
       $("selTransportProto").value = tp;
     }
+    document.querySelectorAll("#segTransportProto .seg-pill").forEach((b) => {
+      b.classList.toggle("active", b.dataset.proto === tp);
+    });
     if ($("lblTransportBadge") && $("lblTransportMode")) {
       if (tp === "tcp") {
-        $("lblTransportBadge").textContent = "IPv6 TCP";
+        $("lblTransportBadge").textContent = "强制 TCP";
         $("lblTransportBadge").className = "micro-pill good";
-        $("lblTransportMode").textContent = "强制 TCP · 抗限速/文件";
+        $("lblTransportMode").textContent = "已锁定 IPv6 TCP（传文件/抗限速）";
       } else if (tp === "udp") {
-        $("lblTransportBadge").textContent = "纯 UDP";
+        $("lblTransportBadge").textContent = "强制 UDP";
         $("lblTransportBadge").className = "micro-pill";
-        $("lblTransportMode").textContent = "仅 UDP · 最低游戏延迟";
+        $("lblTransportMode").textContent = "已锁定仅走 UDP（最低游戏延迟）";
       } else {
         $("lblTransportBadge").textContent = "自动双模";
         $("lblTransportBadge").className = "micro-pill good";
-        $("lblTransportMode").textContent = "UDP 优先 · TCP 兜底";
+        $("lblTransportMode").textContent = "UDP 优先 · 受阻自动切 TCP";
       }
     }
     $("statMaxHops").textContent = String(rcfg.max_relay_hops || 2);
@@ -1026,7 +1029,7 @@
     $("conflictNotice").classList.toggle("hidden", !hasConflict);
     $("btnFixConflict")?.classList.toggle("hidden", !hasV4Conflict);
     if (hasConflict) {
-      $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 路由共存提示（无需关闭 Claude/AI 代理）`;
+      $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 路由共存提示（可保持代理继续工作）`;
     }
     syncDryRunUI(st);
 
@@ -1327,8 +1330,23 @@
         toast("剪贴板权限受限，请直接在下方输入框 Ctrl+V", "warn");
       }
     });
-    $("cardQuickTransport")?.addEventListener("click", () => {
-      openToolDrawer("dp-network", "网络与传输设置");
+    const applyTransportProto = async (proto) => {
+      const targetProto = proto || "auto";
+      if ($("selTransportProto")) $("selTransportProto").value = targetProto;
+      try {
+        const updated = await saveRoutingNow({ transport_proto: targetProto });
+        renderRoutingControls(updated || { ...(state.status?.routing || { allow_relay: true, max_relay_hops: 2, relay_rate_limit_kbps: 0 }), transport_proto: targetProto });
+        toast(`传输协议已切换为：${targetProto === "tcp" ? "强制 TCP (IPv6 TCP)" : (targetProto === "udp" ? "强制 UDP" : "自动双模 (UDP优先/TCP兜底)")}`, "ok");
+        await refreshStatus();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+    document.querySelectorAll("#segTransportProto .seg-pill").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        applyTransportProto(btn.dataset.proto);
+      });
     });
     $("txtJoinCode")?.addEventListener("click", () => {
       const el = $("txtJoinCode");
@@ -1406,18 +1424,7 @@
       if (state.status?.running) await restartEngineWithCurrentConfig();
       else toast("已切换广播桥接为 sendto_redirect", "ok");
     });
-    $("selTransportProto")?.addEventListener("change", async () => {
-      const proto = $("selTransportProto").value || "auto";
-      if (state.status?.running) {
-        try {
-          await saveRoutingNow({ transport_proto: proto });
-          toast(`传输协议已实时切换为：${proto === "tcp" ? "IPv6 TCP" : (proto === "udp" ? "纯 UDP" : "自动双模")}`, "ok");
-          await refreshStatus();
-        } catch (err) { toast(err.message, "err"); }
-      } else {
-        renderRoutingControls({ ...(state.status?.routing || { allow_relay: true, max_relay_hops: 2, relay_rate_limit_kbps: 0 }), transport_proto: proto });
-      }
-    });
+    $("selTransportProto")?.addEventListener("change", () => applyTransportProto($("selTransportProto").value));
     $("btnApplyVIPSuggest").addEventListener("click", async () => {
       try {
         const res = await api("/api/mesh/apply-vip", { method: "POST" });

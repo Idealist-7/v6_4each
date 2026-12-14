@@ -182,6 +182,7 @@ type PureIPv6Transport struct {
 	runCtx       context.Context
 	cancel       context.CancelFunc
 	readCancel   context.CancelFunc
+	wg           sync.WaitGroup
 	pingMu       sync.Mutex
 	pendingPings map[uint64]chan time.Time
 	matrix       *matrixStore
@@ -597,15 +598,31 @@ func (t *PureIPv6Transport) Start(ctx context.Context, localStableV6 netip.Addr,
 	)
 
 	if conn != nil {
-		go t.readLoop(readCtx, conn)
+		t.wg.Add(1)
+		go func() {
+			defer t.wg.Done()
+			t.readLoop(readCtx, conn)
+		}()
 	}
 	if tcpLn != nil {
-		go t.tcpAcceptLoop(readCtx, tcpLn)
+		t.wg.Add(1)
+		go func() {
+			defer t.wg.Done()
+			t.tcpAcceptLoop(readCtx, tcpLn)
+		}()
 	}
 	if lanConn != nil {
-		go t.readLoop(runCtx, lanConn)
+		t.wg.Add(1)
+		go func() {
+			defer t.wg.Done()
+			t.readLoop(runCtx, lanConn)
+		}()
 	}
-	go t.maintenanceLoop(runCtx)
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.maintenanceLoop(runCtx)
+	}()
 	return nil
 }
 
@@ -651,6 +668,13 @@ func (t *PureIPv6Transport) Rebind(ctx context.Context, newStableV6 netip.Addr, 
 		s.lastTCPDialAt = time.Time{}
 		s.tcpDialing = false
 	}
+	spawnRebind := t.runCtx != nil && parentCtx.Err() == nil
+	if spawnRebind {
+		t.wg.Add(1)
+		if newTCPLn != nil {
+			t.wg.Add(1)
+		}
+	}
 	t.mu.Unlock()
 
 	if oldReadCancel != nil {
@@ -666,9 +690,22 @@ func (t *PureIPv6Transport) Rebind(ctx context.Context, newStableV6 netip.Addr, 
 		_ = oldConn.Close()
 	}
 
-	go t.readLoop(readCtx, newConn)
-	if newTCPLn != nil {
-		go t.tcpAcceptLoop(readCtx, newTCPLn)
+	if spawnRebind {
+		go func() {
+			defer t.wg.Done()
+			t.readLoop(readCtx, newConn)
+		}()
+		if newTCPLn != nil {
+			go func() {
+				defer t.wg.Done()
+				t.tcpAcceptLoop(readCtx, newTCPLn)
+			}()
+		}
+	} else {
+		if newTCPLn != nil {
+			_ = newTCPLn.Close()
+		}
+		_ = newConn.Close()
 	}
 
 	t.mu.Lock()
@@ -2691,5 +2728,6 @@ func (t *PureIPv6Transport) Close() error {
 			closeErr = err
 		}
 	}
+	t.wg.Wait()
 	return closeErr
 }

@@ -389,22 +389,29 @@
               </div>
             </div>
 
-            <!-- Card 3.4: Transport Protocol + Mesh Ratio -->
-            <div class="card sq-card clickable bento-anim" style="--stagger:9" id="cardQuickTransport">
+            <!-- Card 3.4: Transport Protocol Switcher + Mesh Ratio -->
+            <div class="card sq-card bento-anim" style="--stagger:9" id="cardQuickTransport">
               <div class="sq-top">
                 <span class="card-kicker">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13"/></svg>
-                  传输与通道
+                  传输协议
                 </span>
-                <span class="micro-pill" id="lblTransportBadge">自动双模</span>
+                <span class="micro-pill good" id="lblTransportBadge">自动双模</span>
               </div>
-              <div class="sq-title" id="lblTransportMode">UDP 优先 · TCP 兜底</div>
-              <div class="ratio-bar">
-                <div class="ratio-fill" id="meshRatioFill" style="width: 0%"></div>
+              <div class="seg-mini" id="segTransportProto" role="group" aria-label="强制切换传输协议">
+                <button type="button" class="seg-pill active" data-proto="auto" title="UDP 优先，受阻 2 秒自动切 TCP">自动</button>
+                <button type="button" class="seg-pill" data-proto="udp" title="强制仅使用 UDP">强制 UDP</button>
+                <button type="button" class="seg-pill" data-proto="tcp" title="强制使用 IPv6 TCP（传文件/抗限速）">强制 TCP</button>
               </div>
-              <div class="ratio-legend">
-                <span><i class="rdot blue"></i>直连 <b class="tnum" id="lblDirectCnt">0</b></span>
-                <span><i class="rdot dim"></i>中继 <b class="tnum" id="lblRelayCnt">0</b></span>
+              <div class="sq-proto-sub" id="lblTransportMode">UDP 优先 · 受阻自动切 TCP</div>
+              <div>
+                <div class="ratio-bar">
+                  <div class="ratio-fill" id="meshRatioFill" style="width: 0%"></div>
+                </div>
+                <div class="ratio-legend">
+                  <span><i class="rdot blue"></i>直连 <b class="tnum" id="lblDirectCnt">0</b></span>
+                  <span><i class="rdot dim"></i>中继 <b class="tnum" id="lblRelayCnt">0</b></span>
+                </div>
               </div>
             </div>
           </div>
@@ -952,8 +959,8 @@
                   <div><div class="dr-t">底层传输模式</div><div class="dr-d">传大文件(LocalSend)或运营商限速 UDP 时可选 TCP</div></div>
                   <select class="field-inp" id="selTransportProto">
                     <option value="auto">自动 (UDP 优先 / TCP 兜底)</option>
-                    <option value="udp">仅 UDP (最低游戏延迟)</option>
-                    <option value="tcp">IPv6 TCP (抗限速 / 传文件)</option>
+                    <option value="udp">强制 UDP (最低游戏延迟)</option>
+                    <option value="tcp">强制 TCP (IPv6 TCP / 传文件)</option>
                   </select>
                 </div>
                 <div class="dr-row">
