@@ -140,6 +140,7 @@ func main() {
 		port := fs.Uint("port", 0, "UDP listen port (0 = random safe high port 32768-59999)")
 		gameID := fs.String("game", "war3_124e", "game profile ID")
 		bridge := fs.String("bridge", "auto", "auto|metric|sendto_redirect")
+		proto := fs.String("proto", "auto", "overlay transport protocol: auto|udp|tcp")
 		peerCode := fs.String("peer", "", "peer v6e:// join code")
 		dryRun := fs.Bool("dry-run", false, "use in-memory mock NIC (no admin/wintun required)")
 		statePath := fs.String("state", defaultStatePath(), "persistent identity/state file path")
@@ -167,9 +168,10 @@ func main() {
 			Subnet:       netip.MustParsePrefix("10.66.0.0/16"),
 			LocalVIP:     vip,
 			ListenPort:   uint16(*port),
-			ActiveGameID: *gameID,
-			BridgeMode:   *bridge,
-			DryRun:       *dryRun,
+			ActiveGameID:   *gameID,
+			BridgeMode:     *bridge,
+			TransportProto: *proto,
+			DryRun:         *dryRun,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "start failed: %v\n", err)

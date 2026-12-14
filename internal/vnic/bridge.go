@@ -79,8 +79,8 @@ func (b *baseBridge) ProcessOutbound(pkt []byte, game core.GameProfile, localVIP
 	if !ok {
 		return false, nil, false
 	}
-	isMCMulticast := game.AllowMulticast && IsMinecraftDiscoveryMulticast(info.DstIP, info.DstPort)
-	if !isMCMulticast && (!IsBroadcastIPv4(info.DstIP, b.subnet) || !game.MatchesDiscoveryPort(info.DstPort)) {
+	isMulticast := IsMulticastDiscovery(info.DstIP, info.DstPort, game)
+	if !isMulticast && (!IsBroadcastIPv4(info.DstIP, b.subnet) || !game.MatchesDiscoveryPort(info.DstPort)) {
 		return false, nil, false
 	}
 	// Deduplicate multi-NIC bursts (e.g. RoN DP8 enumerating across physical + virtual NICs).
@@ -92,7 +92,7 @@ func (b *baseBridge) ProcessOutbound(pkt []byte, game core.GameProfile, localVIP
 	}
 
 	targetDst := [4]byte{255, 255, 255, 255}
-	if isMCMulticast {
+	if isMulticast {
 		targetDst = info.DstIP
 	}
 	// Normalize outbound source to localVIP and canonical destination.
@@ -105,13 +105,13 @@ func (b *baseBridge) PrepareInbound(pkt []byte, srcVIP netip.Addr, localVIP neti
 	if !ok {
 		return nil, false
 	}
-	isMCMulticast := game.AllowMulticast && IsMinecraftDiscoveryMulticast(info.DstIP, info.DstPort)
-	if !isMCMulticast && (!IsBroadcastIPv4(info.DstIP, b.subnet) || !game.MatchesDiscoveryPort(info.DstPort)) {
+	isMulticast := IsMulticastDiscovery(info.DstIP, info.DstPort, game)
+	if !isMulticast && (!IsBroadcastIPv4(info.DstIP, b.subnet) || !game.MatchesDiscoveryPort(info.DstPort)) {
 		return nil, false
 	}
 	dst := [4]byte{255, 255, 255, 255}
-	if isMCMulticast && localVIP.IsValid() && localVIP.Is4() {
-		// Deliver to localVIP so Java MulticastSocket(4445) bound on 0.0.0.0 receives it even without L3 IGMP join.
+	if isMulticast && localVIP.IsValid() && localVIP.Is4() {
+		// Deliver to localVIP so Java MulticastSocket / LocalSend UDP socket bound on 0.0.0.0 receives it even without L3 IGMP join.
 		dst = localVIP.As4()
 	} else if b.injectAsDirected && b.subnet.IsValid() && b.subnet.Addr().Is4() {
 		base := b.subnet.Masked().Addr().As4()
@@ -135,7 +135,7 @@ func NewMetricWinTunBridge(hub *obs.Hub, subnet netip.Prefix) *MetricWinTunBridg
 
 func (m *MetricWinTunBridge) Prepare(_ context.Context, nic core.VirtualNIC, game core.GameProfile, conflicts core.ConflictReport) error {
 	if conflicts.HasTunConflict && game.BindMode == "wildcard_0.0.0.0" {
-		m.log.Warn("active TUN proxy detected; wildcard 0.0.0.0 limited broadcasts (255.255.255.255) may be swallowed unless switched to sendto_redirect or proxy paused",
+		m.log.Warn("active TUN proxy detected; wildcard 0.0.0.0 limited broadcasts (255.255.255.255) may be bypassed unless using sendto_redirect or Clash route-exclude-address",
 			"proxy", conflicts.ProxyName, "game", game.ID)
 	}
 	m.log.Info("prepared metric broadcast bridge", "nic", nic.Info().Alias, "metric", nic.Info().Metric, "game", game.ID)

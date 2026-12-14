@@ -468,3 +468,139 @@ func TestAsymmetricOneWayDirectNotPromotedToPunched(t *testing.T) {
 	}
 	t.Fatalf("expected bidirectional handshake to recover after A->B unblocked, A=%s B=%s", tA.Peers()[0].Telemetry.RouteMode, tB.Peers()[0].Telemetry.RouteMode)
 }
+
+func TestAutoTransportFallsBackToTCPWhenUDPBlocked(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	privA, pubA := genPair(t)
+	privB, pubB := genPair(t)
+	tA := NewPureIPv6Transport(hub)
+	tB := NewPureIPv6Transport(hub)
+	defer tA.Close()
+	defer tB.Close()
+
+	lo := netip.IPv6Loopback()
+	descA := core.PeerDescriptor{PeerID: "A", Name: "Alpha", PubKeyB64: base64.StdEncoding.EncodeToString(pubA[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.1"), InboundOpen: true}
+	descB := core.PeerDescriptor{PeerID: "B", Name: "Beta", PubKeyB64: base64.StdEncoding.EncodeToString(pubB[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.2"), InboundOpen: true}
+	if err := tA.Start(context.Background(), lo, 0, privA, descA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.Start(context.Background(), lo, 0, privB, descB); err != nil {
+		t.Fatal(err)
+	}
+	descA.Port = tA.BoundPort()
+	descB.Port = tB.BoundPort()
+
+	// Simulate ISP filtering direct IPv6 UDP in both directions while TCP on same port works.
+	tagA, tagB := TagFromPubKey(pubA), TagFromPubKey(pubB)
+	tA.mu.Lock()
+	tA.testDropUDP = map[PeerTag]bool{tagB: true}
+	tA.mu.Unlock()
+	tB.mu.Lock()
+	tB.testDropUDP = map[PeerTag]bool{tagA: true}
+	tB.mu.Unlock()
+
+	gotCh := make(chan []byte, 4)
+	tB.OnInboundPacket(func(_ string, _ netip.Addr, pkt []byte) {
+		gotCh <- append([]byte(nil), pkt...)
+	})
+
+	if err := tA.UpsertPeer(descB); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.UpsertPeer(descA); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify auto fallback switches from UDP to IPv6 TCP within ~3.5s.
+	deadline := time.Now().Add(5 * time.Second)
+	var okA, okB bool
+	for time.Now().Before(deadline) {
+		pa := tA.Peers()[0]
+		pb := tB.Peers()[0]
+		okA = (pa.Telemetry.RouteMode == core.RouteDirect || pa.Telemetry.RouteMode == core.RoutePunched) && pa.Telemetry.TransportKind == "ipv6_tcp"
+		okB = (pb.Telemetry.RouteMode == core.RouteDirect || pb.Telemetry.RouteMode == core.RoutePunched) && pb.Telemetry.TransportKind == "ipv6_tcp"
+		if okA && okB {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if !okA || !okB {
+		t.Fatalf("expected auto transport TCP fallback on both peers, A=%+v B=%+v", tA.Peers()[0].Telemetry, tB.Peers()[0].Telemetry)
+	}
+
+	// Verify unchunked 1480B IPv4 TCP-like payload crosses cleanly over TCP overlay.
+	payload := make([]byte, 1480)
+	payload[0] = 0x45
+	payload[9] = 6
+	payload[1479] = 0x5A
+	if err := tA.SendUnicast(descB.VirtualIP, payload); err != nil {
+		t.Fatalf("SendUnicast over TCP failed: %v", err)
+	}
+	select {
+	case got := <-gotCh:
+		if len(got) != len(payload) || got[1479] != 0x5A {
+			t.Fatalf("unexpected TCP overlay payload len=%d tail=0x%02x", len(got), got[len(got)-1])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for packet over auto IPv6 TCP overlay")
+	}
+}
+
+func TestForcedTCPModeAndSimultaneousDialConvergence(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	privA, pubA := genPair(t)
+	privB, pubB := genPair(t)
+	tA := NewPureIPv6Transport(hub)
+	tB := NewPureIPv6Transport(hub)
+	defer tA.Close()
+	defer tB.Close()
+
+	tcpCfg := core.ResolveRoutingConfig(core.RoomConfig{TransportProto: "tcp"})
+	tA.UpdateRoutingConfig(tcpCfg)
+	tB.UpdateRoutingConfig(tcpCfg)
+
+	lo := netip.IPv6Loopback()
+	descA := core.PeerDescriptor{PeerID: "A", Name: "Alpha", PubKeyB64: base64.StdEncoding.EncodeToString(pubA[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.1"), InboundOpen: true, TransportProto: "tcp"}
+	descB := core.PeerDescriptor{PeerID: "B", Name: "Beta", PubKeyB64: base64.StdEncoding.EncodeToString(pubB[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.2"), InboundOpen: true, TransportProto: "tcp"}
+	if err := tA.Start(context.Background(), lo, 0, privA, descA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.Start(context.Background(), lo, 0, privB, descB); err != nil {
+		t.Fatal(err)
+	}
+	descA.Port = tA.BoundPort()
+	descB.Port = tB.BoundPort()
+
+	// Block UDP too so only forced TCP overlay carries everything.
+	tagA, tagB := TagFromPubKey(pubA), TagFromPubKey(pubB)
+	tA.mu.Lock()
+	tA.testDropUDP = map[PeerTag]bool{tagB: true}
+	tA.mu.Unlock()
+	tB.mu.Lock()
+	tB.testDropUDP = map[PeerTag]bool{tagA: true}
+	tB.mu.Unlock()
+
+	if err := tA.UpsertPeer(descB); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.UpsertPeer(descA); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		pa := tA.Peers()[0].Telemetry
+		pb := tB.Peers()[0].Telemetry
+		if pa.TransportKind == "ipv6_tcp" && pb.TransportKind == "ipv6_tcp" &&
+			(pa.RouteMode == core.RouteDirect || pa.RouteMode == core.RoutePunched) &&
+			(pb.RouteMode == core.RouteDirect || pb.RouteMode == core.RoutePunched) {
+			rep, err := tA.PingPeer(context.Background(), "B", 3)
+			if err != nil || rep.Received != 3 {
+				t.Fatalf("expected PingPeer over forced TCP overlay 3/3, got %+v err=%v", rep, err)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("simultaneous forced TCP dial did not converge: A=%+v B=%+v", tA.Peers()[0].Telemetry, tB.Peers()[0].Telemetry)
+}

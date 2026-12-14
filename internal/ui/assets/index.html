@@ -146,7 +146,10 @@
           </div>
           <div class="inline-notice info hidden" id="conflictNotice">
             <span id="conflictSummary"></span>
-            <button class="pill-btn ghost" id="btnFixConflict">切换 sendto_redirect</button>
+            <div class="row-gap">
+              <button class="pill-btn ghost" id="btnCopyClashRule">复制 Clash 共存规则</button>
+              <button class="pill-btn ghost" id="btnFixConflict">切换 sendto_redirect</button>
+            </div>
           </div>
         </div>
 
@@ -386,19 +389,16 @@
               </div>
             </div>
 
-            <!-- Card 3.4: Quick Join Code + Mesh Ratio Bar -->
-            <div class="card sq-card bento-anim" style="--stagger:9">
+            <!-- Card 3.4: Transport Protocol + Mesh Ratio -->
+            <div class="card sq-card clickable bento-anim" style="--stagger:9" id="cardQuickTransport">
               <div class="sq-top">
                 <span class="card-kicker">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="M6 8h4M8 6v4"/></svg>
-                  快速加入
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13"/></svg>
+                  传输与通道
                 </span>
-                <button class="tiny-txt-btn" id="btnCopyCodeLink">复制本机码</button>
+                <span class="micro-pill" id="lblTransportBadge">自动双模</span>
               </div>
-              <div class="quick-join-row">
-                <input class="mono" id="inpPeerCode" placeholder="粘贴好友 v6e://..." />
-                <button class="pill-btn primary xs" id="btnAddPeer">加入</button>
-              </div>
+              <div class="sq-title" id="lblTransportMode">UDP 优先 · TCP 兜底</div>
               <div class="ratio-bar">
                 <div class="ratio-fill" id="meshRatioFill" style="width: 0%"></div>
               </div>
@@ -461,16 +461,31 @@
                 </div>
               </div>
 
-              <div class="group-join-preview">
-                <div class="gjp-head">
-                  <span class="hm-k">本机 v6e:// 加入码</span>
-                  <button class="pill-btn primary xs copy-code-cta" id="btnCopyJoinCode" title="一键复制完整 v6e:// 加入码">
-                    <svg class="ic-copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="5" width="8" height="8" rx="1.6"/><path d="M3 10.5V3.8A.8.8 0 0 1 3.8 3h6.7"/></svg>
-                    <svg class="ic-done" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 8.5 6.8 11.8 12.8 4.8"/></svg>
-                    <span id="lblCopyJoinBtn">一键复制</span>
-                  </button>
+              <div class="v6e-unified-block">
+                <div class="v6e-sec">
+                  <div class="gjp-head">
+                    <span class="hm-k">本机 v6e:// 加入码</span>
+                    <button class="pill-btn primary xs copy-code-cta" id="btnCopyJoinCode" title="一键复制完整 v6e:// 加入码">
+                      <svg class="ic-copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="5" width="8" height="8" rx="1.6"/><path d="M3 10.5V3.8A.8.8 0 0 1 3.8 3h6.7"/></svg>
+                      <svg class="ic-done" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 8.5 6.8 11.8 12.8 4.8"/></svg>
+                      <span id="lblCopyJoinBtn">一键复制</span>
+                    </button>
+                  </div>
+                  <textarea class="join-code-box unified-code-out mono" id="txtJoinCode" rows="2" readonly placeholder="启动组网后自动生成本机 v6e:// 加入码（点击即可复制）"></textarea>
                 </div>
-                <textarea class="join-code-box mono" id="txtJoinCode" rows="3" readonly placeholder="点击上方蓝色按钮启动组网后，自动生成本机 v6e:// 加入码（点击即可复制）"></textarea>
+
+                <div class="v6e-divider" aria-hidden="true"></div>
+
+                <div class="v6e-sec">
+                  <div class="gjp-head">
+                    <span class="hm-k">添加好友 v6e://</span>
+                    <button class="tiny-txt-btn" id="btnPasteJoinCode" title="从剪贴板一键粘贴并识别">剪贴板粘贴</button>
+                  </div>
+                  <div class="quick-join-row">
+                    <input class="mono" id="inpPeerCode" placeholder="粘贴好友 v6e:// 加入码..." />
+                    <button class="pill-btn primary xs" id="btnAddPeer">加入</button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -926,13 +941,21 @@
                   </div>
                 </div>
                 <div class="dr-row">
-                  <div><div class="dr-t">固定 UDP 监听端口</div><div class="dr-d">0 = 随机高位端口 (32768–59999)</div></div>
+                  <div><div class="dr-t">固定监听端口 (UDP / TCP)</div><div class="dr-d">0 = 随机高位端口 (32768–59999)</div></div>
                   <input class="field-inp tnum w-110" type="number" id="inpListenPort" min="0" max="65535" value="0" />
                 </div>
               </div>
 
-              <div class="dr-sec">虚拟网卡与桥接</div>
+              <div class="dr-sec">虚拟网卡与传输协议</div>
               <div class="dr-card">
+                <div class="dr-row">
+                  <div><div class="dr-t">底层传输模式</div><div class="dr-d">传大文件(LocalSend)或运营商限速 UDP 时可选 TCP</div></div>
+                  <select class="field-inp" id="selTransportProto">
+                    <option value="auto">自动 (UDP 优先 / TCP 兜底)</option>
+                    <option value="udp">仅 UDP (最低游戏延迟)</option>
+                    <option value="tcp">IPv6 TCP (抗限速 / 传文件)</option>
+                  </select>
+                </div>
                 <div class="dr-row">
                   <div><div class="dr-t">广播桥接策略</div><div class="dr-d">遇代理 TUN 选 sendto_redirect</div></div>
                   <select class="field-inp" id="selBridgeMode">

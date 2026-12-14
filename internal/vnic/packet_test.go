@@ -138,3 +138,38 @@ func TestMinecraftMulticastDiscoveryBridge(t *testing.T) {
 		t.Fatalf("unexpected inbound Minecraft discovery packet: %+v", info)
 	}
 }
+
+func TestLocalSendMulticastDiscoveryBridge(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	subnet := netip.MustParsePrefix("10.66.0.0/16")
+	hostVIP := netip.MustParseAddr("10.66.0.1")
+	peerVIP := netip.MustParseAddr("10.66.0.2")
+	bridge := NewMetricWinTunBridge(hub, subnet)
+
+	lsGame := core.GameProfile{
+		ID:                 "file_transfer",
+		AllowMulticast:     true,
+		MulticastEndpoints: []string{"224.0.0.167:53317"},
+		DiscoveryPorts:     []core.PortRange{{Proto: "udp", Start: 53317, End: 53317}},
+	}
+
+	// LocalSend multicast announcement (224.0.0.167:53317) must be forwarded; Minecraft multicast is rejected in file_transfer preset.
+	lsPkt := buildFakeIPv4UDP([4]byte{192, 168, 31, 12}, [4]byte{224, 0, 0, 167}, 53317, 53317, []byte(`{"alias":"PC-A","port":53317}`))
+	isBcast, fanout, drop := bridge.ProcessOutbound(lsPkt, lsGame, hostVIP)
+	if !isBcast || drop {
+		t.Fatalf("expected LocalSend multicast forwarded, got isBcast=%v drop=%v", isBcast, drop)
+	}
+	mcPkt := buildFakeIPv4UDP([4]byte{192, 168, 31, 12}, [4]byte{224, 0, 2, 60}, 51234, 4445, []byte("[MOTD]Test[/MOTD]"))
+	if isB2, _, _ := bridge.ProcessOutbound(mcPkt, lsGame, hostVIP); isB2 {
+		t.Fatalf("expected non-LocalSend multicast ignored in file_transfer preset")
+	}
+
+	injected, ok := bridge.PrepareInbound(fanout, hostVIP, peerVIP, lsGame)
+	if !ok {
+		t.Fatal("expected PrepareInbound ok for LocalSend multicast")
+	}
+	info, ok := ParseIPv4UDP(injected)
+	if !ok || info.SrcIP != hostVIP.As4() || info.DstIP != peerVIP.As4() || info.DstPort != 53317 {
+		t.Fatalf("unexpected inbound LocalSend discovery packet: %+v", info)
+	}
+}
