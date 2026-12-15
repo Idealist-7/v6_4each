@@ -535,11 +535,29 @@ func (e *Engine) processOutboundNICPacket(pkt []byte) {
 		}
 	}
 
-	// Unicast IPv4 fast path: clamp TCP SYN MSS <= 1116 so MTU 1500 stays legacy-compatible
-	// without double-fragmenting TCP segments across the 1170B IPv6 PMTU-safe tunnel.
-	ClampIPv4TCPMSS(pkt, DefaultMaxTCPMSS)
+	// Unicast IPv4 fast path: clamp TCP SYN MSS <= 1068 on UDP/relay to prevent double fragmentation,
+	// or allow full 1440B MSS when traversing outer IPv6 TCP overlay.
+	ClampIPv4TCPMSS(pkt, e.tcpMSSLimitForPeer(dst))
 	e.deps.Obs.Tap.AddUnicastTx(uint64(len(pkt)))
 	_ = e.deps.Transport.SendUnicast(dst, pkt)
+}
+
+func (e *Engine) tcpMSSLimitForPeer(peerVIP netip.Addr) uint16 {
+	e.mu.RLock()
+	forcedTCP := NormalizeTransportProto(e.cfg.TransportProto) == "tcp"
+	e.mu.RUnlock()
+	if forcedTCP {
+		return TCPOverlayMaxTCPMSS
+	}
+	type tcpPeerChecker interface {
+		PeerUsesTCP(vip netip.Addr) bool
+	}
+	if e.deps.Transport != nil && peerVIP.IsValid() {
+		if tc, ok := e.deps.Transport.(tcpPeerChecker); ok && tc.PeerUsesTCP(peerVIP) {
+			return TCPOverlayMaxTCPMSS
+		}
+	}
+	return DefaultMaxTCPMSS
 }
 
 func (e *Engine) handleInboundTunnelPacket(srcPeerID string, srcVIP netip.Addr, pkt []byte) {
@@ -574,7 +592,7 @@ func (e *Engine) handleInboundTunnelPacket(srcPeerID string, srcVIP netip.Addr, 
 			return
 		}
 	}
-	ClampIPv4TCPMSS(pkt, DefaultMaxTCPMSS)
+	ClampIPv4TCPMSS(pkt, e.tcpMSSLimitForPeer(srcVIP))
 	e.deps.Obs.Tap.AddUnicastRx(uint64(len(pkt)))
 	_ = nic.WritePacket(pkt)
 }
