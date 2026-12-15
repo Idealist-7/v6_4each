@@ -6,6 +6,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -603,4 +604,132 @@ func TestForcedTCPModeAndSimultaneousDialConvergence(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("simultaneous forced TCP dial did not converge: A=%+v B=%+v", tA.Peers()[0].Telemetry, tB.Peers()[0].Telemetry)
+}
+
+func TestTCPOverlayPreservesInnerTCPOrderAndSustainedBurst(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	privA, pubA := genPair(t)
+	privB, pubB := genPair(t)
+	tA := NewPureIPv6Transport(hub)
+	tB := NewPureIPv6Transport(hub)
+	defer tA.Close()
+	defer tB.Close()
+
+	tcpCfg := core.ResolveRoutingConfig(core.RoomConfig{TransportProto: "tcp"})
+	tA.UpdateRoutingConfig(tcpCfg)
+	tB.UpdateRoutingConfig(tcpCfg)
+
+	lo := netip.IPv6Loopback()
+	descA := core.PeerDescriptor{PeerID: "A", Name: "Alpha", PubKeyB64: base64.StdEncoding.EncodeToString(pubA[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.1"), InboundOpen: true, TransportProto: "tcp"}
+	descB := core.PeerDescriptor{PeerID: "B", Name: "Beta", PubKeyB64: base64.StdEncoding.EncodeToString(pubB[:]), StableV6: lo, VirtualIP: netip.MustParseAddr("10.66.0.2"), InboundOpen: true, TransportProto: "tcp"}
+	if err := tA.Start(context.Background(), lo, 0, privA, descA); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.Start(context.Background(), lo, 0, privB, descB); err != nil {
+		t.Fatal(err)
+	}
+	descA.Port = tA.BoundPort()
+	descB.Port = tB.BoundPort()
+
+	tcpCh := make(chan uint32, 1024)
+	udpCh := make(chan uint32, 16)
+	tB.OnInboundPacket(func(_ string, _ netip.Addr, pkt []byte) {
+		if len(pkt) < 24 || pkt[0]>>4 != 4 {
+			return
+		}
+		seq := binary.BigEndian.Uint32(pkt[20:24])
+		if pkt[9] == 6 {
+			tcpCh <- seq
+		} else if pkt[9] == 17 {
+			udpCh <- seq
+		}
+	})
+
+	if err := tA.UpsertPeer(descB); err != nil {
+		t.Fatal(err)
+	}
+	if err := tB.UpsertPeer(descA); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		if tA.PeerUsesTCP(descB.VirtualIP) && tB.PeerUsesTCP(descA.VirtualIP) {
+			pa := tA.Peers()[0].Telemetry
+			if pa.RouteMode == core.RouteDirect || pa.RouteMode == core.RoutePunched {
+				ready = true
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatalf("TCP overlay did not become active in time: %+v", tA.Peers()[0].Telemetry)
+	}
+
+	// 1. Interleave 1440B (even) and 54B (odd <= 256B) inner TCP segments + interactive UDP.
+	const mixedCount = 128
+	for i := uint32(0); i < mixedCount; i++ {
+		sz := 1440
+		if i%2 == 1 {
+			sz = 54
+		}
+		pkt := make([]byte, sz)
+		pkt[0] = 0x45
+		pkt[9] = 6
+		binary.BigEndian.PutUint32(pkt[20:24], i)
+		if err := tA.SendUnicast(descB.VirtualIP, pkt); err != nil {
+			t.Fatalf("SendUnicast TCP #%d failed: %v", i, err)
+		}
+		if i%32 == 0 {
+			upkt := make([]byte, 64)
+			upkt[0] = 0x45
+			upkt[9] = 17
+			binary.BigEndian.PutUint32(upkt[20:24], i/32)
+			if err := tA.SendUnicast(descB.VirtualIP, upkt); err != nil {
+				t.Fatalf("SendUnicast UDP failed: %v", err)
+			}
+		}
+	}
+
+	for want := uint32(0); want < mixedCount; want++ {
+		select {
+		case got := <-tcpCh:
+			if got != want {
+				t.Fatalf("inner TCP out-of-order delivery: got seq %d, want %d", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for inner TCP seq %d/%d", want, mixedCount)
+		}
+	}
+	for u := uint32(0); u < mixedCount/32; u++ {
+		select {
+		case <-udpCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for interactive UDP #%d", u)
+		}
+	}
+
+	// 2. Sustained 600 x 1480B burst (~888 KB) must deliver zero drops in strict FIFO order.
+	const burstCount = 600
+	pkt := make([]byte, 1480)
+	pkt[0] = 0x45
+	pkt[9] = 6
+	for i := uint32(0); i < burstCount; i++ {
+		binary.BigEndian.PutUint32(pkt[20:24], 1000+i)
+		if err := tA.SendUnicast(descB.VirtualIP, pkt); err != nil {
+			t.Fatalf("burst SendUnicast #%d failed: %v", i, err)
+		}
+	}
+	for want := uint32(0); want < burstCount; want++ {
+		select {
+		case got := <-tcpCh:
+			if got != 1000+want {
+				t.Fatalf("burst TCP out-of-order: got %d, want %d", got, 1000+want)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatalf("timed out waiting for burst packet %d/%d", want, burstCount)
+		}
+	}
 }

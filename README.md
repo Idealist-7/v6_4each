@@ -1,192 +1,189 @@
+<div align="center">
+
 # v6_4Each
 
-V6_4Each 是一个基于 Go 的纯 IPv6 异地局域网联机工具：无需服务器，加密 P2P 直连，并适配只支持 IPv4 的经典 PC 游戏。
+**Serverless Pure-IPv6 Decentralized Mesh & Virtual LAN Core**
 
-**Serverless IPv6 virtual LAN for legacy PC games** — host a LAN game, share a `v6e://` join code, and play together over the public IPv6 internet. No VPN account, no relay server, no port forwarding.
+基于 Go 的零服务器纯 IPv6 异地组网与全互联虚拟局域网核心——原生打洞直连、自适应 UDP/TCP 双模隧道、去中心化多跳中继、以及无需公网 IPv4 的 L3 虚拟网卡引擎。
 
-> 没有公网 IPv4、没有服务器、不想开会员 —— 只要双方有 IPv6，就能让只会「局域网广播」的老游戏以为彼此坐在同一个机房里。
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![Core](https://img.shields.io/badge/main-Pure%20Cross--Platform%20Core-2E83FF?style=flat-square)](#branch-architecture)
+[![Windows](https://img.shields.io/badge/windows--dev-WinTun%20%2B%20WebView2-0078D6?style=flat-square&logo=windows11&logoColor=white)](#branch-architecture)
+[![No VPS](https://img.shields.io/badge/Topology-100%25%20Serverless%20Mesh-10B981?style=flat-square)](#architecture)
+[![License: MIT](https://img.shields.io/badge/License-MIT-6B7280?style=flat-square)](LICENSE)
 
-[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows11&logoColor=white)](#platform-status)
-[![macOS / Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-planned-lightgrey?logo=apple)](#platform-status)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![WinTun](https://img.shields.io/badge/WinTun-0.14.1%20bundled-8B1A1A)](#license)
+</div>
 
 ---
 
-## Why
+## Overview
 
-Classic LAN titles — Warcraft III, CS 1.6, Rise of Nations, Red Alert 2, Age of Empires, Minecraft Java "Open to LAN" — discover hosts by spraying UDP broadcast / multicast packets across `255.255.255.255`. That works in an internet café and nowhere else.
+`v6_4Each` began as a zero-server LAN bridge for classic IPv4 games, and has evolved into a general-purpose **pure-IPv6 L3 overlay network core** (`10.66.0.0/16`):
 
-The usual workarounds are a hosted VPN (Radmin / Hamachi / ZeroTier / Tailscale) or a rented VPS relay, which means an account, a subscription cap, or a hop through a third party.
+- **Zero infrastructure required** — No central coordination server, no VPN account, no rented relay VPS, and no router port forwarding.
+- **Public IPv6 edge-to-edge** — Exploits stateful ISP/router IPv6 firewalls via stepped SPI hole-punching and an adaptive **UDP + IPv6 TCP** dual-mode overlay bound on the same randomized high port (`32768–59999`).
+- **Full decentralized mesh** — Nodes automatically exchange peers (`PEX`), measure all-pairs RTT/loss, publish link-state advertisements (`LSA`), and self-heal through open-inbound room members when carriers isolate peer-to-peer traffic.
+- **Built for real apps beyond games** — Native high-BDP TCP overlay for bulk transfers (e.g. **LocalSend**, HTTP/SMB sharing), legacy game broadcast/multicast discovery bridging, same-LAN `<1ms` IPv4 shortcuts, and coexistence with existing TUN work proxies.
 
-**v6_4Each takes a different route:** residential ISPs in many regions now hand out public IPv6 to every household, and home routers are *stateful* firewalls — inbound is dropped, but once both sides send a packet to each other's `<global-v6>:<port>`, the SPI state lets traffic through in both directions. v6_4Each turns that into an encrypted L3 virtual NIC so old games never know they are not on the same switch.
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-  subgraph PC-A["Host PC · 10.66.0.1"]
-    G1["War3 / CS 1.6 / RoN"] --> T1["WinTun v6lan (MTU 1500)"]
-    T1 --> E1["v6lan engine<br/>MSS clamp · broadcast bridge"]
+  subgraph A["Node A · 10.66.0.1"]
+    APP_A["Games / LocalSend / TCP·UDP Apps"] --> VNIC_A["Virtual NIC (L3 10.66.0.0/16)"]
+    VNIC_A --> CORE_A["Core Engine<br/>Broadcast & Multicast Bridge · Dynamic MSS (1068 / 1440)"]
+    CORE_A --> TR_A["Transport Mesh<br/>X25519 · AES-256-GCM · Stepped Punch · Dual-Lane TX"]
   end
-  subgraph PC-B["Peer PC · 10.66.0.2"]
-    G2["Game client"] --> T2["WinTun v6lan"]
-    E2["v6lan engine"] --> T2
+
+  subgraph B["Node B · 10.66.0.2"]
+    TR_B["Transport Mesh"] --> CORE_B["Core Engine"]
+    CORE_B --> VNIC_B["Virtual NIC"] --> APP_B["Target App"]
   end
-  E1 -- "X25519 · AES-256-GCM<br/>public IPv6 UDP · hole-punched" --> E2
+
+  subgraph R["Open Room Peer C (Optional Mesh Relay)"]
+    REL["1–3 Hop Routed Relay · Control Priority"]
+  end
+
+  TR_A -- "1. Same-LAN IPv4 Direct (<1ms)" --> TR_B
+  TR_A -- "2. IPv6 UDP Direct / SPI Punched" --> TR_B
+  TR_A -- "3. Adaptive / Forced IPv6 TCP Overlay (Coalesced 64KB Batch)" --> TR_B
+  TR_A -. "4. Same-Pool / Symmetric NAT Fallback" .-> REL -.-> TR_B
 ```
 
-## Features
+### Path Selection Priority
 
-- **Pure IPv6 peer-to-peer** — no signaling server, no relay VPS, no account. Peers are exchanged with a compact `v6e://` join code (zlib + base64url JSON of your public key, IPv6 address, port and virtual IP).
-- **SPI hole punching** — stepped fast punch (`150 ms → 450 ms → 5 s`) with a 120 s circuit breaker. Falls back to relaying through an open-inbound room member (`RouteRelayed`) when both ends are behind symmetric NAT, and transparently upgrades back to direct once the direct path comes up (make-before-break).
-- **Encrypted by default** — X25519 ECDH → directional AES-256-GCM, 64-packet sliding-window replay protection, and a 24-byte randomised header with no magic bytes so the tunnel does not advertise itself on the wire.
-- **Real virtual NIC** — WinTun L3 adapter with IPv4/UDP checksum rewrite, directed-broadcast handling, and Minecraft Java `224.0.2.60:4445` multicast discovery forwarding.
-- **Game-aware profiles** — declarative rules per title (discovery ports, MTU, broadcast direction, subnet mask), plus a generic mode that forwards all non-noise UDP broadcasts and lets you add custom ports.
-- **Zero-tuning MTU strategy** — adapter stays at a game-friendly `1500`, the tunnel splits payloads at `1170 B` (safe inside the IPv6 `1280` minimum PMTU), and TCP `MSS` is clamped to `1116` on SYN so TCP games never double-fragment.
-- **Mesh with PEX** — add everyone on the host; peers discover each other automatically. Includes VIP conflict detection, host-driven auto IP reassignment, an N×N connectivity matrix, and in-tunnel ICMP echo path tests.
-- **Web UI, no install** — a local-only web console at `http://127.0.0.1:17640` (opened as an app window) with live telemetry, preflight diagnostics, a built-in IPv6 TCP/UDP test server, and log/packet taps.
-- **Survives network changes** — polling watcher detects IPv6 prefix drift (hotspot / redial) and rebinds the transport without dropping the room.
+Every peer link automatically evaluates and upgrades across four tiers without dropping established sessions:
 
-## Platform status
-
-| Platform | Status | Artifact |
-|---|---|---|
-| **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` + official `wintun.dll`（运行需管理员权限） |
-| **macOS** | 🗓 Planned (`utun` backend) — work happens on the `macos-dev` branch | — |
-| **Linux** | 🗓 Planned (TUN backend) | — |
-
-The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-specific imports; the virtual-NIC and interface-enumeration layers are Windows-only today. macOS / Linux ports implement `core.VirtualNIC` and `core.AddressProbe` (see [`internal/core/interfaces.go`](internal/core/interfaces.go)) on their own `-dev` branch; open an issue first if you want to take one on.
-
-## Requirements
-
-| | |
-|---|---|
-| OS | Windows 10 / 11 **x64** (WinTun driver) |
-| Admin | **Required** to create the virtual adapter (not for `-dry-run`) |
-| Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
-| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`; the release zip puts it in `drivers\`, and `v6lan.exe` looks there (or next to itself) |
-| Build | Go 1.26+, Git |
-
-## Quick start
-
-### 1. Build
-
-```powershell
-git clone https://github.com/Idealist-7/v6_4each.git
-cd v6_4Each
-go build -o v6lan.exe ./cmd/v6lan          # drivers\wintun.dll is already in the repo
-```
-
-Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`.
-
-### 2. Run it（需要管理员）
-
-> [!IMPORTANT]
-> **必须以管理员身份运行**：右键 `v6lan.exe` → **以管理员身份运行**，或在管理员终端里执行下面的命令。创建 WinTun 虚拟网卡需要管理员权限，否则会报「创建 WinTun 虚拟网卡被拒绝」。
-
-```powershell
-.\v6lan.exe
-```
-
-启动后控制台地址：`http://127.0.0.1:17640`。
-
-没有管理员权限，或只想先测连通性？运行 `.\v6lan.exe ui -dry-run`：界面、信令和连通性测试全部用内存虚拟网卡跑，不需要管理员，也不会创建真实网卡（**正式进游戏联机必须关闭此模式**）。
-
-### 3. Host & join
-
-1. **Host** keeps the default *create room · host* role → virtual IP `10.66.0.1`. **Peers** switch to *join room · teammate* → `10.66.0.2`, `.3`, …
-2. Pick the game profile (or *generic LAN*), click **Start**.
-3. Copy your **`v6e://…`** join code and send it to your friends (any chat app). Paste theirs into the input and press Enter.
-4. When the peer card shows **direct P2P** or **SPI punched**, open the game → LAN → the host's room is listed. Everyone's LAN IP is the `10.66.0.x` shown in the UI.
-
-> **3+ players:** the host adds everyone; PEX introduces the teammates to each other automatically. If two peers collide on `10.66.0.2`, the host clicks **auto-assign IP** and the affected peer confirms the yellow banner — no new codes needed.
-
-## Command-line usage
-
-```
-v6lan [ui|probe|host|join|test-server|test-peer]
-```
-
-| Subcommand | Purpose |
-|---|---|
-| `ui` *(default)* | Web console. `-addr 127.0.0.1:17640` `-dry-run` `-no-open` `-state <path>` |
-| `probe` | Print a JSON readiness report: global IPv6, STUN port preservation, TUN/proxy conflicts. `-port 0` |
-| `host` / `join` | Headless room. `-name` `-vip` `-port 0` `-game <id>` `-bridge auto\|metric\|sendto_redirect` `-peer <v6e://…>` `-dry-run` `-state` |
-| `test-server` | Standalone IPv6 TCP+UDP echo server for checking inbound reachability. `-port` `-vip` `-loopback` |
-| `test-peer` | Probe a `test-server` endpoint. `-target [2408:…]:38800` `-count 6` |
-
-Node identity (X25519 key, port, cached peers) is persisted at `%AppData%\v6_4Each\v6lan_state.json` — never ship that file to anyone; use **Reset keys** in the UI to regenerate.
-
-## How it works
-
-```
-Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
-                   │
-                   ├─ 255.255.255.255 / 224.0.2.60 ──▶ BroadcastBridge (metric | sendto_redirect) ──▶ all peers
-                   └─ unicast 10.66.x.y ──▶ MSS clamp (SYN) ──▶ chunk ≤1170B ──▶ AES-256-GCM ──▶ public IPv6 UDP
-```
-
-| Package | Role |
-|---|---|
-| `cmd/v6lan` | Entry point, subcommands, default state path |
-| `internal/core` | Interfaces, room state machine, game switching, mesh/VIP logic, MSS clamping |
-| `internal/transport` | IPv6 UDP transport, AEAD sessions, hole punching, relay fallback, PEX, matrix, fragmentation |
-| `internal/vnic` | WinTun adapter, mock NIC, packet rewriting, broadcast bridges |
-| `internal/probe` | IPv6 enumeration, STUN port-preservation, proxy/TUN conflict detection |
-| `internal/signal` | `v6e://` join-code codec |
-| `internal/games` | Embedded game profiles (`profiles.json`) |
-| `internal/ui` | Local HTTP API + SSE + static web console |
-| `internal/diagtest` | IPv6 TCP/UDP test server & client |
-| `internal/obs` | slog hub, flight recorder, rotating JSONL, packet tap |
-| `internal/icmpx` | ICMPv4 echo over the virtual network |
-| `internal/firewall`, `internal/watcher`, `internal/relay` | Firewall stub, IPv6 change watcher, placeholder user-space relay |
-| `hook/sendto_redirect` | Optional 32-bit IAT hook DLL source for games behind a proxy TUN |
-
-## Supported games
-
-| Profile | Titles | Notes |
-|---|---|---|
-| `war3_124e` | Warcraft III 1.24e | UDP 6112 bidirectional broadcast |
-| `cs16_p47` | Counter-Strike 1.6 (protocol 47) | UDP 27015–27020; everyone on `10.66.0.0/16` |
-| `ron_tp` | Rise of Nations: Thrones & Patriots (DirectPlay 8) | UDP 34987, MTU 1500 — **start v6lan before the game** |
-| `open_world` | Minecraft Java/Bedrock, Palworld, VC:MP, dedicated servers | MTU 1170, MC multicast discovery, direct `10.66.0.1:port` |
-| `generic_lan` | Red Alert 2, AoE, StarCraft, L4D, … | All non-noise UDP broadcasts + multicast, custom ports |
-
-## Development
-
-```powershell
-go test -count=1 -race ./...                                        # full suite
-go test -run=^$ -bench=SendUnicast -benchtime=1s ./internal/transport
-go vet ./...
-```
-
-Code is plain Go with no CGO for the main binary. Everything is wired through the interfaces in `internal/core/interfaces.go`; platform-specific code lives behind `//go:build windows` tags.
-
-
-
-### Known limitations
-
-- **Windows x64 only** for the virtual NIC. The transport, signaling and mesh code are portable; macOS (`utun`) / Linux (TUN) backends are planned on separate branches.
-- **IPv6 mandatory.** If your ISP is IPv4-only you need a different tool. `v6lan probe` tells you in one command.
-- The firewall provider is a **stub** — it will not add Windows Firewall rules or set the adapter to *Private*. If inbound UDP is blocked, run as admin: `Set-NetConnectionProfile -InterfaceAlias "v6lan" -NetworkCategory Private`.
-- `StartCoordinator` (host-run HTTP signaling) is not implemented; rooms bootstrap via `v6e://` codes and PEX. `internal/relay` (user-space port-forward fallback without admin) is a placeholder.
-- The `sendto_redirect` hook DLL is source-only and patches only modules loaded at process start.
-
-## Security notes
-
-- Every data frame is encrypted and authenticated per peer; the header carries no magic bytes and the sender tag/counter are XOR-masked with a per-packet salt. Replay is rejected via a 64-packet window.
-- Join codes reveal your public IPv6 address and UDP port to whoever you share them with — treat them like an address, share them over a private channel, and **reset keys** if you leak one.
-- The web UI binds to `127.0.0.1` only and has no authentication; do not expose it with `-addr 0.0.0.0`.
-
-## License
-
-MIT © 2026 Idealist-7 — see [LICENSE](LICENSE).
-
-Third-party components keep their own licences:
-
-- **WinTun** — `drivers/wintun.dll` (0.14.1, x64) is the unmodified, WireGuard-signed binary from [wintun.net](https://wintun.net/), redistributed under its *Prebuilt Binaries License*: see [`drivers/wintun-LICENSE.txt`](drivers/wintun-LICENSE.txt). Do not modify or re-sign it.
-- **Go modules** — `golang.org/x/*`, `golang.zx2c4.com/wintun`, `golang.zx2c4.com/wireguard/windows/tunnel/winipcfg` (Apache-2.0); see `go.sum`.
+1. **Same-LAN IPv4 Shortcut (`lan_v4`)** — Detects shared local `/24` subnets and switches to `<1ms` local IPv4 direct traffic instead of hairpinning across the ISP.
+2. **Direct / SPI Punched IPv6 UDP (`ipv6`)** — Stepped burst punching (`150 ms → 450 ms → 5 s`, 120 s anti-scanner circuit breaker) with bidirectional handshake verification (`msgPunchAck` / `msgPingAck`) to prevent false one-way readiness.
+3. **Adaptive / Forced IPv6 TCP Overlay (`ipv6_tcp`)** — Automatically dialed after `2 s` if ISP UDP QoS / one-way filtering stalls UDP, or forced in one click from the dashboard for bulk transfers:
+   - Strictly preserves FIFO ordering for all inner IPv4 TCP (`proto=6`) flows while keeping control frames, ICMP, and small UDP responsive.
+   - Coalesces burst frames into contiguous writes (up to `48–64 KiB` per batch), tunes `4 MiB` TCP socket buffers + `TCP_NODELAY`, and unlocks full **`1440` MSS** (`MaxTCPInnerChunk = 1540`).
+4. **Decentralized Multi-Hop Mesh Relay (`mesh_relay`)** — Routes around cellular UE-to-UE same-pool isolation or dual symmetric NAT via open-inbound teammates (`1..3` hops via shortest-path LSA routing) and supports single-egress **LAN Anchor** mode when a LAN teammate lacks public IPv6.
 
 ---
 
-<sub>Not affiliated with any game publisher. Game titles are trademarks of their respective owners and are used for identification only.</sub>
+## Core Capabilities
+
+| Layer | Design & Mechanisms |
+|---|---|
+| **Wire Security & Anti-DPI** | Per-peer **X25519 ECDH** → directional **AES-256-GCM**, 64-packet sliding-window replay protection, 24-byte XOR-masked header with **zero magic bytes**, pre-auth `3 s` TCP deadline guard. |
+| **Dual-Protocol Overlay** | Single port serves both **UDP6** and **TCP6**. Dashboard segmented control lets users switch live between **Auto**, **Force UDP**, and **Force TCP** (`-proto` in CLI) without tearing down the virtual NIC. |
+| **MSS & PMTU Integrity** | Clamps TCP SYN/SYN-ACK to **`1068` MSS** on UDP/relay paths (preventing IPv6 `1280 B` double fragmentation) and expands dynamically to **`1440` MSS** whenever the active peer runs over TCP overlay. |
+| **App Discovery Bridging** | Rewrites IPv4/UDP checksums cleanly, deduplicates multi-NIC broadcasts, and supports declarative multicast groups (`224.0.2.60:4445` Minecraft LAN, `224.0.0.167:53317` LocalSend, and custom port ranges). |
+| **Self-Healing Mesh** | Unified `v6e://` share-and-join block, `PEX` auto-discovery across teammates, host-driven VIP collision quarantine & reassignment, in-tunnel ICMP path probing, N×N matrix, and IPv6 prefix-drift auto-rebind. |
+| **Proxy / TUN Coexistence** | Audits `AF_INET` & `AF_INET6` default routes, supports directed broadcast (`10.66.255.255`) bypass via `sendto_redirect`, and exports Clash/Mihomo `route-exclude-address` rules in one click without disabling work proxies. |
+| **Built-in Web Console** | Local-only HTTP + SSE interface at `127.0.0.1:17640` with live TX/RX sparklines, SVG topology graph, N×N mesh matrix, preflight health check, diagnostic bundle export, and built-in IPv6 TCP/UDP `test-server`. |
+
+---
+
+## Branch Architecture
+
+`v6_4Each` separates the portable Go networking core cleanly from OS-specific drivers and desktop shells:
+
+| Branch | Scope | Build Target |
+|---|---|---|
+| **`main`** | **Pure Cross-Platform Core** — transport, crypto, mesh router, VIP/PEX, packet bridge, signaling, Web UI, CLI, and interface contracts (`CGO_ENABLED=0`, zero OS-locked imports). | `windows/amd64` · `darwin/arm64` · `linux/amd64` |
+| **`windows-dev`** | **Windows x64 Desktop** — `WinTun` L3 adapter (`wintun.dll`), `netsh` UDP/TCP firewall automation, IPv6 + STUN + TUN route conflict probe, native WebView2 shell, tray, and UAC elevation. | Windows 10 / 11 x64 |
+| **`macos` / `android`** | Downstream platform adaptation branches built directly over `main`'s Core interfaces (`core.VirtualNIC`, `core.AddressProbe`, `core.FirewallProvider`, `core.NetWatcher`). | Apple / Android |
+
+Porting to a new OS only requires implementing the clean plugin contracts in [`internal/core/interfaces.go`](internal/core/interfaces.go) against your platform's TUN and route APIs.
+
+---
+
+## Quick Start
+
+### Option A: Build Pure Core (`main` — Any OS, Headless / Dry-Run / Development)
+
+```bash
+git clone https://github.com/Idealist-7/v6_4each.git
+cd v6_4each
+CGO_ENABLED=0 go build -o v6lan ./cmd/v6lan
+```
+
+Verify environment readiness or launch the local web console in memory-NIC mode:
+
+```bash
+./v6lan probe
+./v6lan ui -dry-run
+```
+
+### Option B: Windows Production Desktop (`windows-dev` — Full WinTun Virtual NIC)
+
+```powershell
+git clone -b windows-dev https://github.com/Idealist-7/v6_4each.git
+cd v6_4each
+$env:CGO_ENABLED="0"
+go build -trimpath -ldflags="-s -w -H windowsgui" -o v6lan.exe ./cmd/v6lan
+```
+
+Or download `v6_4Each-win64.zip` and run `v6lan.exe` **as Administrator** (required by Windows to create the `WinTun` adapter; console defaults to `http://127.0.0.1:17640`).
+
+### Joining a Mesh
+
+1. Pick **Create Room (Host)** (`10.66.0.1`) or **Join Room (Peer)** (`10.66.0.2+`) and select a preset (`generic_lan`, `file_transfer` for LocalSend, or a game profile) and transport mode (`Auto` | `UDP` | `TCP`).
+2. Start the engine and exchange `v6e://…` codes using the unified copy/paste block.
+3. Once connected, all members reach each other directly over `10.66.0.x`; 3+ nodes auto-mesh via `PEX`.
+
+---
+
+## CLI Subcommands
+
+```text
+v6lan [ui|probe|host|join|test-server|test-peer]
+```
+
+| Command | Purpose & Flags |
+|---|---|
+| `ui` *(default)* | Launch local console & API (`-addr 127.0.0.1:17640`, `-dry-run`, `-no-open`, `-no-elevate`, `-no-tray`, `-state`) |
+| `probe` | Inspect global IPv6 addresses, carrier pool isolation, STUN port preservation, and proxy TUN route conflicts (`-port 0`) |
+| `host` / `join` | Headless CLI node (`-name`, `-vip`, `-port 0`, `-game`, `-bridge auto\|metric\|sendto_redirect`, `-proto auto\|udp\|tcp`, `-peer <v6e://>`, `-dry-run`) |
+| `test-server` | Built-in IPv6 TCP+UDP reachability test server (`-port`, `-vip`, `-loopback`) |
+| `test-peer` | Multi-packet TCP+UDP probe against a remote `test-server` (`-target [v6]:port`, `-count`) |
+
+State and persistent X25519 keys are stored locally in `%AppData%\v6_4Each\v6lan_state.json` (never share your state file; use **Reset Keys** in Settings if leaked).
+
+---
+
+## Repository Structure
+
+| Package | Responsibility |
+|---|---|
+| [`cmd/v6lan`](cmd/v6lan) | CLI entrypoint, E2E integration suite, state management (and native Windows shell on `windows-dev`) |
+| [`internal/core`](internal/core) | Core interfaces, engine lifecycle, LAN matching, dynamic TCP MSS clamping, VIP/mesh state |
+| [`internal/transport`](internal/transport) | IPv6 UDP + coalesced TCP overlay (`tcp_overlay.go`), AEAD crypto, hole punch, LSA mesh router, N×N matrix |
+| [`internal/vnic`](internal/vnic) | Virtual NIC abstraction, packet/checksum rewriters, broadcast/multicast bridges |
+| [`internal/games`](internal/games) | Embedded declarative presets (`war3_124e`, `cs16_p47`, `ron_tp`, `open_world`, `generic_lan`, `file_transfer`) |
+| [`internal/signal`](internal/signal) | `v6e://` peer descriptor codec |
+| [`internal/ui`](internal/ui) | Embedded WebUI assets + local HTTP/SSE control server |
+| [`internal/diagtest`](internal/diagtest) | Standalone IPv6 TCP/UDP reachability test server & client |
+| [`internal/icmpx`](internal/icmpx), [`internal/obs`](internal/obs) | In-tunnel ICMPv4 echo probes, structured telemetry, flight recorder, packet tap |
+| `internal/{probe,firewall,watcher,relay}` | Platform interfaces & no-op portable defaults on `main`; full Windows providers on `windows-dev` |
+
+---
+
+## Verification & Development
+
+```bash
+go vet ./...
+go test -timeout 300s -count=1 -race ./...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/v6lan
+CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/v6lan
+```
+
+---
+
+## Security Notes
+
+- Every frame is authenticated and encrypted end-to-end with **X25519 + AES-256-GCM** and verified against replay (`64`-packet window).
+- `v6e://` codes encode your public IPv6 endpoint and public key — treat them like a private address and share only with trusted peers.
+- The local web console binds strictly to `127.0.0.1` without authentication; keep `-addr` on loopback.
+
+---
+
+## License
+
+MIT © 2026 [Idealist-7](https://github.com/Idealist-7) — see [LICENSE](LICENSE).  
+On `windows-dev`, bundled third-party components (`drivers/wintun.dll` 0.14.1 and Go modules) retain their respective upstream licenses.

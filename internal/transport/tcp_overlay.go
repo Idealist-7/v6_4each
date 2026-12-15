@@ -24,11 +24,24 @@ const (
 	tcpDialTimeout     = 3 * time.Second
 	tcpDialCooldown    = 5 * time.Second
 	tcpPreAuthDeadline = 3 * time.Second
-	tcpIdleReadTimeout = 45 * time.Second
-	tcpWriteTimeout    = 5 * time.Second
-	tcpHiQueueCap      = 64
-	tcpLoQueueCap      = 256
+	tcpIdleReadTimeout = 60 * time.Second
+	tcpWriteTimeout    = 15 * time.Second
+	tcpHiQueueCap      = 128
+	tcpLoQueueCap      = 2048
+	tcpSockBufBytes    = 4 * 1024 * 1024
+	tcpCoalesceTarget  = 48 * 1024
 )
+
+func tuneTCPSocket(tc *net.TCPConn) {
+	if tc == nil {
+		return
+	}
+	_ = tc.SetNoDelay(true)
+	_ = tc.SetKeepAlive(true)
+	_ = tc.SetKeepAlivePeriod(15 * time.Second)
+	_ = tc.SetReadBuffer(tcpSockBufBytes)
+	_ = tc.SetWriteBuffer(tcpSockBufBytes)
+}
 
 type peerTCPConn struct {
 	conn     net.Conn
@@ -85,33 +98,46 @@ func (pc *peerTCPConn) sendFrame(frame []byte, highPriority bool) bool {
 }
 
 func (pc *peerTCPConn) writeLoop() {
+	// Preallocate 64 KiB staging buffer so queued frames coalesce into a single kernel write
+	// with zero artificial delay when the pipe is idle and zero heap churn under burst transfers.
+	batch := make([]byte, 0, 64*1024)
 	for {
-		// Strictly drain high-priority control & small interactive frames before bulk TCP chunks.
+		batch = batch[:0]
+		var first []byte
 		select {
 		case <-pc.doneCh:
 			return
-		case pkt := <-pc.hiCh:
-			if !pc.writeRaw(pkt) {
-				pc.close()
-				return
-			}
-			continue
+		case first = <-pc.hiCh:
 		default:
+			select {
+			case <-pc.doneCh:
+				return
+			case first = <-pc.hiCh:
+			case first = <-pc.loCh:
+			}
+		}
+		batch = append(batch, first...)
+
+	drainMore:
+		for len(batch) < tcpCoalesceTarget {
+			select {
+			case <-pc.doneCh:
+				return
+			case next := <-pc.hiCh:
+				batch = append(batch, next...)
+			default:
+				select {
+				case next := <-pc.loCh:
+					batch = append(batch, next...)
+				default:
+					break drainMore
+				}
+			}
 		}
 
-		select {
-		case <-pc.doneCh:
+		if !pc.writeRaw(batch) {
+			pc.close()
 			return
-		case pkt := <-pc.hiCh:
-			if !pc.writeRaw(pkt) {
-				pc.close()
-				return
-			}
-		case pkt := <-pc.loCh:
-			if !pc.writeRaw(pkt) {
-				pc.close()
-				return
-			}
 		}
 	}
 }
@@ -158,21 +184,20 @@ func readTCPFrame(conn net.Conn, buf []byte, timeout time.Duration) (int, error)
 	return n, nil
 }
 
-// isHighPriorityDataPayload keeps control-plane traffic, pings, DNS, and game UDP fast even during
-// saturated TCP file transfers (such as LocalSend bulk segments over IPv4 TCP).
+// isHighPriorityDataPayload keeps control-plane traffic, pings, DNS, and interactive game UDP
+// responsive during bulk transfers, while keeping ALL inner IPv4 TCP segments (protocol 6)
+// strictly FIFO on loCh so small TLS/ACK/tail packets never overtake bulk data and trigger OOO retransmits.
 func isHighPriorityDataPayload(hasPrefix bool, payload []byte) bool {
 	if !hasPrefix {
-		// Multi-fragment tail chunks still follow packet order unless tiny.
+		return false
+	}
+	if len(payload) < 20 || payload[0]>>4 != 4 {
 		return len(payload) <= 256
 	}
-	if len(payload) <= 256 {
-		return true
+	if payload[9] == 6 {
+		return false
 	}
-	if len(payload) >= 20 && payload[0]>>4 == 4 {
-		// Always prioritize ICMP (1) and game UDP (17); deprioritize large bulk TCP segments (6).
-		return payload[9] != 6
-	}
-	return false
+	return payload[9] == 1 || len(payload) <= 512
 }
 
 // bindExplicitV6Pair binds both explicit IPv6 UDP and TCP sockets on the exact same port whenever possible.
@@ -257,9 +282,7 @@ func (t *PureIPv6Transport) tcpAcceptLoop(ctx context.Context, ln *net.TCPListen
 			_ = conn.Close()
 			return
 		}
-		_ = conn.SetNoDelay(true)
-		_ = conn.SetKeepAlive(true)
-		_ = conn.SetKeepAlivePeriod(15 * time.Second)
+		tuneTCPSocket(conn)
 		t.wg.Add(1)
 		go func() {
 			defer t.wg.Done()
@@ -402,9 +425,7 @@ func (t *PureIPv6Transport) dialPeerTCP(ctx context.Context, peerID string, loca
 		return
 	}
 	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-		_ = tc.SetKeepAlive(true)
-		_ = tc.SetKeepAlivePeriod(15 * time.Second)
+		tuneTCPSocket(tc)
 	}
 
 	t.mu.RLock()
@@ -544,4 +565,21 @@ func (t *PureIPv6Transport) sendTCPControlLocked(s *peerSession, pc *peerTCPConn
 		}
 	}
 	return ok
+}
+
+// PeerUsesTCP reports whether traffic for vip currently traverses the encrypted IPv6 TCP overlay,
+// allowing Engine to preserve full 1440-byte TCP MSS without UDP-PMTU 1068B clamping.
+func (t *PureIPv6Transport) PeerUsesTCP(vip netip.Addr) bool {
+	now := time.Now()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if core.NormalizeTransportProto(t.routingCfg.TransportProto) == "tcp" {
+		return true
+	}
+	s := t.byVIP[vip]
+	if s == nil {
+		return false
+	}
+	tc, _ := t.chooseTCPConnForSessionLocked(s, now)
+	return tc != nil
 }

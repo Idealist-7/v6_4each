@@ -394,3 +394,39 @@ func TestStateStoreAtomicPIDTmp(t *testing.T) {
 		t.Fatalf("expected no leftover PID .tmp files, got %v", entries)
 	}
 }
+
+type tcpCapableStubTransport struct {
+	stubTransport
+	useTCPVIP netip.Addr
+}
+
+func (s *tcpCapableStubTransport) PeerUsesTCP(vip netip.Addr) bool {
+	return vip == s.useTCPVIP
+}
+
+func TestTCPModePreserves1440MSSWhileUDPCapsAt1068(t *testing.T) {
+	hub, _ := obs.NewHub(obs.Config{MinLevel: slog.LevelDebug})
+	repo := stubGames{list: []GameProfile{{ID: "file_transfer", Name: "Transfer", VirtualMTU: 1500}}}
+	tr := &tcpCapableStubTransport{
+		useTCPVIP: netip.MustParseAddr("10.66.0.2"),
+	}
+	eng, err := NewEngine(EngineDeps{Obs: hub, Games: repo, Transport: tr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.cfg.TransportProto = "auto"
+
+	tcpPeer := netip.MustParseAddr("10.66.0.2")
+	udpPeer := netip.MustParseAddr("10.66.0.3")
+	if got := eng.tcpMSSLimitForPeer(tcpPeer); got != TCPOverlayMaxTCPMSS {
+		t.Fatalf("expected TCPOverlayMaxTCPMSS (%d) when PeerUsesTCP=true, got %d", TCPOverlayMaxTCPMSS, got)
+	}
+	if got := eng.tcpMSSLimitForPeer(udpPeer); got != DefaultMaxTCPMSS {
+		t.Fatalf("expected DefaultMaxTCPMSS (%d) for UDP peer, got %d", DefaultMaxTCPMSS, got)
+	}
+
+	eng.cfg.TransportProto = "tcp"
+	if got := eng.tcpMSSLimitForPeer(udpPeer); got != TCPOverlayMaxTCPMSS {
+		t.Fatalf("expected TCPOverlayMaxTCPMSS (%d) in forced TCP mode, got %d", TCPOverlayMaxTCPMSS, got)
+	}
+}
