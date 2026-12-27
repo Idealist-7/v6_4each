@@ -42,21 +42,21 @@ func TestWinTunCloseWriteNoRace(t *testing.T) {
 }
 
 func TestFormatWinTunOpenErrorDistinguishesElevatedVsNonAdmin(t *testing.T) {
-	// 1. Non-admin Access Denied tells user about non-admin token / tray takeover
+	// 1. Non-admin Access Denied reports elevated=false factually
 	nonAdminErr := formatWinTunOpenError("v6lan", windows.ERROR_ACCESS_DENIED, false, "")
-	if !strings.Contains(nonAdminErr.Error(), "未获得管理员令牌") || !strings.Contains(nonAdminErr.Error(), "一键以管理员重启") {
+	if !strings.Contains(nonAdminErr.Error(), "elevated=false") || !strings.Contains(nonAdminErr.Error(), "一键以管理员重启") {
 		t.Fatalf("unexpected non-admin error wording: %v", nonAdminErr)
 	}
 
-	// 2. Elevated Admin Access Denied must NEVER falsely claim non-admin; must surface Lenovo/AV/driver guidance + native detail
+	// 2. Elevated Admin Access Denied must NEVER falsely claim non-admin; must surface neutral structured facts + native detail
 	elevErr := formatWinTunOpenError("v6lan", windows.ERROR_ACCESS_DENIED, true, "Failed to install driver: Access is denied")
-	if strings.Contains(elevErr.Error(), "请右键「以管理员身份运行」") {
-		t.Fatalf("elevated error must NOT tell already-admin user to right-click Run as Administrator: %v", elevErr)
+	if strings.Contains(elevErr.Error(), "elevated=false") || strings.Contains(elevErr.Error(), "联想") {
+		t.Fatalf("elevated error must stay neutral and never misreport non-admin: %v", elevErr)
 	}
-	if !strings.Contains(elevErr.Error(), "当前已是管理员权限") ||
-		!strings.Contains(elevErr.Error(), "联想电脑管家") ||
+	if !strings.Contains(elevErr.Error(), "elevated=true") ||
+		!strings.Contains(elevErr.Error(), "DeviceInstall") ||
 		!strings.Contains(elevErr.Error(), "Failed to install driver") {
-		t.Fatalf("expected elevated Lenovo/McAfee/driver diagnosis + native log detail, got: %v", elevErr)
+		t.Fatalf("expected elevated neutral structured diagnosis + native log detail, got: %v", elevErr)
 	}
 
 	// 3. Missing DLL warns against running inside unextracted zip archive

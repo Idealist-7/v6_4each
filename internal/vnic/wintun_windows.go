@@ -264,9 +264,9 @@ func formatWinTunOpenError(alias string, err error, elevated bool, nativeDetail 
 	}
 	if isAccess {
 		if !elevated {
-			return fmt.Errorf("创建 WinTun 虚拟网卡权限不足（当前窗口未获得管理员令牌）：若右下角托盘已有未提权的旧实例，请点击界面顶部「一键以管理员重启」或先彻底退出托盘图标，再右键「以管理员身份运行」v6lan.exe (%w)%s", err, suffix)
+			return fmt.Errorf("创建 WinTun 虚拟网卡权限不足（stage=create_adapter, elevated=false）：当前窗口未获得管理员令牌；若托盘已有未提权的旧实例，请点击界面顶部「一键以管理员重启」或彻底退出后以管理员身份运行 (%w)%s", err, suffix)
 		}
-		return fmt.Errorf("创建 WinTun 虚拟网卡被系统或安全软件拦截（当前已是管理员权限，但驱动安装仍返回 Access is denied）：联想等预装机型常见于「迈克菲 (McAfee) / 联想电脑管家 / 火绒 / 360」拦截虚拟网卡驱动安装，或系统开启了严苛驱动拦截 / 禁用了 DeviceInstall 服务。请确认已解压到非受控普通目录，并在安全软件中放行 v6lan.exe 与 wintun.dll（或暂关实时驱动防护）后重试 (%w)%s", err, suffix)
+		return fmt.Errorf("创建 WinTun 虚拟网卡被系统驱动策略或安全拦截拒绝（stage=create_adapter, elevated=true）：进程已具备管理员令牌，但驱动安装仍返回拒绝访问；请确认已完整解压至常规目录、DeviceInstall/PlugPlay 服务未禁用，并允许驱动加载后重试 (%w)%s", err, suffix)
 	}
 	return fmt.Errorf("wintun.CreateAdapter(%s) 失败: %w%s", alias, err, suffix)
 }
