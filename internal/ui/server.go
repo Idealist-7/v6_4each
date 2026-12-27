@@ -33,6 +33,7 @@ type Server struct {
 	mu         sync.RWMutex
 	logDir     string
 	onShutdown func()
+	onElevate  func() error
 	onFocus    func()
 	focusSubs  map[chan struct{}]struct{}
 }
@@ -67,6 +68,20 @@ func (s *Server) SetOnShutdown(fn func()) {
 	s.mu.Lock()
 	s.onShutdown = fn
 	s.mu.Unlock()
+}
+
+// SetOnElevate registers a callback invoked when a non-admin WebUI session requests UAC relaunch.
+func (s *Server) SetOnElevate(fn func() error) {
+	s.mu.Lock()
+	s.onElevate = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) hasElevate() bool {
+	s.mu.RLock()
+	ok := s.onElevate != nil
+	s.mu.RUnlock()
+	return ok
 }
 
 // SetOnFocus registers a callback invoked when a second instance or tray requests showing the native window.
@@ -268,6 +283,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/mesh/dismiss-vip", s.handleMeshDismissVIP)
 	s.mux.HandleFunc("/api/routing/config", s.handleRoutingConfig)
 	s.mux.HandleFunc("/api/ui/focus", s.handleUIFocus)
+	s.mux.HandleFunc("/api/elevate", s.handleElevate)
 	s.mux.HandleFunc("/api/shutdown", s.handleShutdown)
 
 	s.mux.HandleFunc("/api/peers/remove", func(w http.ResponseWriter, r *http.Request) {
@@ -342,6 +358,16 @@ func (s *Server) routes() {
 			peerPings, _ = s.engine.PingAllPeers(r.Context(), 4)
 		}
 		items, ready := buildPreflightItems(rep, st, peerPings, probeErr)
+		if s.hasElevate() && !rep.IsAdmin && !(st.Running && st.Room.DryRun) {
+			adminItem := preflightItem{
+				ID:      "admin",
+				Name:    "进程管理员令牌",
+				Level:   "warn",
+				Summary: "当前窗口运行在非管理员权限下",
+				Detail:  "创建真实 WinTun 虚拟网卡需管理员权限；请点击界面上方「一键以管理员重启」自动关闭旧进程并提权",
+			}
+			items = append([]preflightItem{adminItem}, items...)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"probe":         rep,
 			"items":         items,
@@ -657,6 +683,21 @@ func (s *Server) handleUIFocus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "focused_native": focusedNative})
 }
 
+func (s *Server) handleElevate(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
+	fn := s.onElevate
+	s.mu.RUnlock()
+	if fn == nil {
+		writeErr(w, http.StatusBadRequest, &errMsg{"当前进程已具备管理员权限，或当前平台不支持自动提权"})
+		return
+	}
+	if err := fn(); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "relaunching": true})
+}
+
 func (s *Server) handleShutdown(w http.ResponseWriter, _ *http.Request) {
 	s.mu.RLock()
 	fn := s.onShutdown
@@ -677,6 +718,7 @@ func (s *Server) statusSnapshot() map[string]any {
 		"topology":    st.Topology,
 		"counters":    s.hub.Tap.Snapshot(),
 		"test_server": s.diag.Status(),
+		"can_elevate": s.hasElevate(),
 	}
 }
 

@@ -146,6 +146,18 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	}
 
 	// Verify /api/shutdown invokes callback cleanly
+	var elevFired atomic.Bool
+	srv.SetOnElevate(func() error {
+		elevFired.Store(true)
+		return nil
+	})
+	elReq := httptest.NewRequest(http.MethodPost, "/api/elevate", nil)
+	elRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(elRec, elReq)
+	if elRec.Code != http.StatusOK || !elevFired.Load() {
+		t.Fatalf("expected /api/elevate 200 and callback fired, got code=%d fired=%v", elRec.Code, elevFired.Load())
+	}
+
 	var shutFired atomic.Bool
 	srv.SetOnShutdown(func() { shutFired.Store(true) })
 	shReq := httptest.NewRequest(http.MethodPost, "/api/shutdown", nil)

@@ -249,6 +249,19 @@ func main() {
 			hub.Root.Info("graceful shutdown requested from WebUI")
 			shutdown()
 		})
+		if !plat.IsElevated() && !*dryRun && !eng.Status().NIC.Mocked {
+			srv.SetOnElevate(func() error {
+				hub.Root.Info("UAC elevation relaunch requested from WebUI")
+				if err := plat.RelaunchElevated(os.Args[1:]); err != nil {
+					return err
+				}
+				go func() {
+					time.Sleep(80 * time.Millisecond)
+					shutdown()
+				}()
+				return nil
+			})
+		}
 
 		var desktopWin platformDesktopWindow
 		showPanel := func() {
