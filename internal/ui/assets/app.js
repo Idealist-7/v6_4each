@@ -408,6 +408,7 @@
     const activeDry = Boolean(st?.running && st?.room?.dry_run);
     const pendingDry = Boolean($("inpDryRun").checked);
     const isDry = activeDry || pendingDry;
+    $("adminNotice")?.classList.toggle("hidden", !(state.canElevate && !isDry));
     $("chkQuickVNIC").checked = !isDry;
     syncQuickToggleCard("cardQuickVNIC", !isDry, pop);
     $("lblVnicSub").textContent = isDry ? "演练模式 (Mock)" : (st?.running ? "WinTun 已开启" : "WinTun 真实模式");
@@ -974,6 +975,7 @@
     if (snap.status) state.status = snap.status;
     if (snap.counters) state.counters = snap.counters;
     if (snap.test_server) state.testServer = snap.test_server;
+    if (typeof snap.can_elevate === "boolean") state.canElevate = snap.can_elevate;
 
     const st = state.status;
     if (!st) return;
@@ -1407,6 +1409,15 @@
     });
 
     // Notices
+    $("btnElevateRestart")?.addEventListener("click", async () => {
+      try {
+        await api("/api/elevate", { method: "POST" });
+        toast("请在系统 UAC 弹窗点击「是」，正在切换至管理员进程...", "info");
+        setTimeout(() => { window.close(); }, 900);
+      } catch (err) {
+        toast("自动提权失败: " + err.message, "err");
+      }
+    });
     $("btnExitDryRun").addEventListener("click", async () => {
       $("inpDryRun").checked = false;
       state.dryRunPref = "0";

@@ -129,6 +129,10 @@
       <main class="scroll-body">
         <!-- Quiet Inline Notice Stack (hidden unless needed) -->
         <div class="notice-bar-stack">
+          <div class="inline-notice warn hidden" id="adminNotice" role="status">
+            <span id="adminNoticeText">当前窗口未获得管理员权限（或唤醒了后台未提权的旧实例），无法创建真实 WinTun 虚拟网卡。</span>
+            <button class="pill-btn primary" id="btnElevateRestart">一键以管理员重启</button>
+          </div>
           <div class="inline-notice warn hidden" id="dryRunNotice" role="status">
             <span id="dryRunNoticeText">当前为无驱动演练模式 (Dry-Run)，仅使用内存模拟网卡；正式联机请开启虚拟网卡。</span>
             <button class="pill-btn primary" id="btnExitDryRun">切回真实网卡</button>

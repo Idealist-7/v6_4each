@@ -333,8 +333,12 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 	}
 
 	if e.deps.Firewall != nil {
+		nicAlias := "v6lan"
+		if nic != nil && nic.Info().Alias != "" {
+			nicAlias = nic.Info().Alias
+		}
 		ports := collectDiscoveryPorts(game)
-		if err := e.deps.Firewall.ConfigureVirtualNIC(runCtx, "v6lan", ports); err != nil {
+		if err := e.deps.Firewall.ConfigureVirtualNIC(runCtx, nicAlias, ports); err != nil {
 			e.log.Warn("configure virtual nic firewall warning", "err", err)
 		}
 	}
@@ -808,7 +812,7 @@ func (e *Engine) SwitchGame(ctx context.Context, gameID string) error {
 			_ = e.deps.Transport.AnnounceSelf()
 		}
 		if e.deps.Firewall != nil {
-			_ = e.deps.Firewall.ConfigureVirtualNIC(ctx, "v6lan", collectDiscoveryPorts(game))
+			_ = e.deps.Firewall.ConfigureVirtualNIC(ctx, e.currentNICAlias(), collectDiscoveryPorts(game))
 		}
 	}
 	e.persistState()
@@ -862,11 +866,24 @@ func (e *Engine) ConfigureGenericGame(ctx context.Context, broadcastAll bool, cu
 	active := e.activeGame.ID == "generic_lan"
 	e.mu.Unlock()
 	if running && active && e.deps.Firewall != nil {
-		_ = e.deps.Firewall.ConfigureVirtualNIC(ctx, "v6lan", collectDiscoveryPorts(game))
+		_ = e.deps.Firewall.ConfigureVirtualNIC(ctx, e.currentNICAlias(), collectDiscoveryPorts(game))
 	}
 	e.log.Info("updated generic_lan discovery rules", "broadcast_all", broadcastAll, "port_ranges", len(customPorts))
 	e.deps.Bus.Publish(Event{Topic: TopicStatusChanged, Payload: e.Status()})
 	return game, nil
+}
+
+func (e *Engine) currentNICAlias() string {
+	e.mu.RLock()
+	nic := e.activeVNIC
+	e.mu.RUnlock()
+	if nic == nil {
+		nic = e.deps.VNIC
+	}
+	if nic != nil && nic.Info().Alias != "" {
+		return nic.Info().Alias
+	}
+	return "v6lan"
 }
 
 func collectDiscoveryPorts(game GameProfile) []uint16 {
