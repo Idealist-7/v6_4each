@@ -4,8 +4,11 @@ package vnic
 
 import (
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
+
+	"golang.org/x/sys/windows"
 
 	"v6_4each/internal/obs"
 )
@@ -36,4 +39,42 @@ func TestWinTunCloseWriteNoRace(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+func TestFormatWinTunOpenErrorDistinguishesElevatedVsNonAdmin(t *testing.T) {
+	// 1. Non-admin Access Denied tells user about non-admin token / tray takeover
+	nonAdminErr := formatWinTunOpenError("v6lan", windows.ERROR_ACCESS_DENIED, false, "")
+	if !strings.Contains(nonAdminErr.Error(), "未获得管理员令牌") || !strings.Contains(nonAdminErr.Error(), "一键以管理员重启") {
+		t.Fatalf("unexpected non-admin error wording: %v", nonAdminErr)
+	}
+
+	// 2. Elevated Admin Access Denied must NEVER falsely claim non-admin; must surface Lenovo/AV/driver guidance + native detail
+	elevErr := formatWinTunOpenError("v6lan", windows.ERROR_ACCESS_DENIED, true, "Failed to install driver: Access is denied")
+	if strings.Contains(elevErr.Error(), "请右键「以管理员身份运行」") {
+		t.Fatalf("elevated error must NOT tell already-admin user to right-click Run as Administrator: %v", elevErr)
+	}
+	if !strings.Contains(elevErr.Error(), "当前已是管理员权限") ||
+		!strings.Contains(elevErr.Error(), "联想电脑管家") ||
+		!strings.Contains(elevErr.Error(), "Failed to install driver") {
+		t.Fatalf("expected elevated Lenovo/McAfee/driver diagnosis + native log detail, got: %v", elevErr)
+	}
+
+	// 3. Missing DLL warns against running inside unextracted zip archive
+	missErr := formatWinTunOpenError("v6lan", windows.ERROR_MOD_NOT_FOUND, true, "")
+	if !strings.Contains(missErr.Error(), "完整解压") {
+		t.Fatalf("expected zip extraction hint on missing DLL, got: %v", missErr)
+	}
+}
+
+func TestNativeLogRingCaptureSinceMark(t *testing.T) {
+	ring := &nativeLogRing{}
+	_, _ = ring.Write([]byte("early boot line\n"))
+	mark := ring.mark()
+	_, _ = ring.Write([]byte("Failed to install driver (error 0x5)\n"))
+	_, _ = ring.Write([]byte("Failed to create adapter\n"))
+
+	got := ring.since(mark)
+	if strings.Contains(got, "early boot") || !strings.Contains(got, "error 0x5") || !strings.Contains(got, "Failed to create adapter") {
+		t.Fatalf("unexpected captured ring slice: %q", got)
+	}
 }

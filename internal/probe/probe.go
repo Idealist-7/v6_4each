@@ -778,6 +778,9 @@ func detectCarrier(v6 string) string {
 }
 
 func isElevatedAdmin() bool {
+	if windows.GetCurrentProcessToken().IsElevated() {
+		return true
+	}
 	var sid *windows.SID
 	err := windows.AllocateAndInitializeSid(&windows.SECURITY_NT_AUTHORITY, 2,
 		windows.SECURITY_BUILTIN_DOMAIN_RID, windows.DOMAIN_ALIAS_RID_ADMINS,
