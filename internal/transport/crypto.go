@@ -36,6 +36,8 @@ func nextCounterBase() uint64 {
 // SessionCrypto derives symmetric directional AES-256-GCM AEAD ciphers from X25519 keys
 // and enforces 64-packet sliding-window replay protection.
 type SessionCrypto struct {
+	txKey     [32]byte
+	rxKey     [32]byte
 	txAEAD    cipher.AEAD
 	rxAEAD    cipher.AEAD
 	txDirTag  [4]byte
@@ -98,6 +100,8 @@ func NewSessionCrypto(localPriv [32]byte, remotePub [32]byte) (*SessionCrypto, e
 		sc.txDirTag = [4]byte{'H', 'I', 'L', 'O'}
 		sc.rxDirTag = [4]byte{'L', 'O', 'H', 'I'}
 	}
+	sc.txKey = txKey
+	sc.rxKey = rxKey
 
 	txBlk, err := aes.NewCipher(txKey[:])
 	if err != nil {
@@ -115,6 +119,32 @@ func NewSessionCrypto(localPriv [32]byte, remotePub [32]byte) (*SessionCrypto, e
 	}
 	sc.txCounter.Store(nextCounterBase())
 	return &sc, nil
+}
+
+// DeriveStreamAEAD derives independent directional AES-256-GCM AEAD ciphers for a dedicated
+// parallel bulk TCP stream so parallel streams never collide with the 64-packet UDP replay window.
+func (sc *SessionCrypto) DeriveStreamAEAD(label string, salt []byte) (txAEAD, rxAEAD cipher.AEAD, err error) {
+	deriveOne := func(base [32]byte) (cipher.AEAD, error) {
+		h := sha256.New()
+		h.Write([]byte("v6_4each/bulk-stream/v1/"))
+		h.Write([]byte(label))
+		h.Write(base[:])
+		h.Write(salt)
+		blk, err := aes.NewCipher(h.Sum(nil))
+		if err != nil {
+			return nil, err
+		}
+		return cipher.NewGCM(blk)
+	}
+	txAEAD, err = deriveOne(sc.txKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	rxAEAD, err = deriveOne(sc.rxKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return txAEAD, rxAEAD, nil
 }
 
 // NextCounter atomically reserves the next monotonic non-zero TX sequence number.

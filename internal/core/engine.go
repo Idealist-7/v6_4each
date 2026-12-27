@@ -94,6 +94,12 @@ func NewEngine(deps EngineDeps) (*Engine, error) {
 	return e, nil
 }
 
+// Transport returns the underlying PeerTransport so decoupled Track-B services (e.g. filedrop)
+// can type-assert narrow carrier interfaces without coupling core to Track-B packages.
+func (e *Engine) Transport() PeerTransport {
+	return e.deps.Transport
+}
+
 func (e *Engine) generateKeys() error {
 	k, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
