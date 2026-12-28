@@ -49,6 +49,7 @@
       { "proto": "udp", "start": 4445, "end": 4445 }
     ],
     "allow_multicast": true,
+    "multicast_endpoints": ["224.0.2.60:4445"],
     "virtual_mtu": 1170,
     "broadcast_direction": "bidirectional",
     "min_subnet_prefix": 16,
@@ -64,12 +65,30 @@
     "discovery_ports": [],
     "broadcast_all_ports": true,
     "allow_multicast": true,
+    "multicast_endpoints": ["224.0.2.60:4445", "224.0.0.167:53317"],
     "virtual_mtu": 1500,
     "broadcast_direction": "bidirectional",
     "min_subnet_prefix": 16,
     "requires_mtu_1500": false,
     "bind_mode": "wildcard_0.0.0.0",
     "executable_hint": "*",
-    "pre_launch_hint": "默认 MTU 1500 全兼容模式并自动透传非噪声 UDP 广播；玩帝国时代决定版或现代游戏可在「参数与外观」切换 MTU 1170 降低分片卡顿。"
+    "pre_launch_hint": "默认 MTU 1500 全兼容模式，自动透传非噪声 UDP 广播及 MC/LocalSend 组播；玩帝国时代决定版或现代游戏可在「参数与外观」切换 MTU 1170 降低分片卡顿。"
+  },
+  {
+    "id": "file_transfer",
+    "name": "局域网快传 (LocalSend / 文件共享)",
+    "version_hint": "LocalSend (224.0.0.167:53317 + TCP/UDP 53317) / SMB / 局域网直传",
+    "discovery_ports": [
+      { "proto": "udp", "start": 53317, "end": 53317 }
+    ],
+    "allow_multicast": true,
+    "multicast_endpoints": ["224.0.0.167:53317"],
+    "virtual_mtu": 1500,
+    "broadcast_direction": "bidirectional",
+    "min_subnet_prefix": 16,
+    "requires_mtu_1500": false,
+    "bind_mode": "wildcard_0.0.0.0",
+    "executable_hint": "localsend_app.exe",
+    "pre_launch_hint": "已放行 LocalSend 组播发现 (224.0.0.167:53317) 与 UDP/TCP 53317；大文件传输推荐保持「自动 (UDP 优先 / TCP 兜底)」或在传输模式切换 IPv6 TCP。"
   }
 ]

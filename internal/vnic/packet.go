@@ -69,6 +69,12 @@ func IsMinecraftDiscoveryMulticast(dst [4]byte, dport uint16) bool {
 	return dport == 4445 && dst == [4]byte{224, 0, 2, 60}
 }
 
+// IsMulticastDiscovery reports whether dst/dport matches an allowed discovery multicast group
+// for the active profile (e.g. Minecraft 224.0.2.60:4445 or LocalSend 224.0.0.167:53317).
+func IsMulticastDiscovery(dst [4]byte, dport uint16, game core.GameProfile) bool {
+	return game.MatchesMulticast(dst, dport)
+}
+
 // RewriteIPv4UDP clones pkt, overwrites source/destination IPv4 addresses, and recomputes
 // both the IPv4 header checksum and full UDP pseudo-header checksum.
 func RewriteIPv4UDP(pkt []byte, newSrc, newDst [4]byte) []byte {

@@ -55,7 +55,6 @@
     selectedHops: 2,
     routingDirty: false,
     activeDrawer: "",
-    winPinned: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -246,36 +245,28 @@
     return "v6";
   }
 
-  // Native Frameless WebView2 Chrome (Slim Full-Width 34px Bar + Always-on-Top Pin)
+  // Drag regions only. macOS uses the real NSWindow title bar, so this page has no caption buttons.
   function initNativeChrome() {
     if (typeof window.v6WinDrag !== "function") return;
-    $("winBar")?.classList.remove("hidden");
     document.querySelectorAll("[data-drag-region]").forEach((el) => {
       el.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || e.target.closest("button, input, select, a, textarea")) return;
         window.v6WinDrag();
       });
-      el.addEventListener("dblclick", (e) => {
-        if (e.target.closest("button, input, select, a, textarea")) return;
-        window.v6WinToggleMax?.();
-      });
     });
-    $("btnWinPin")?.addEventListener("click", async () => {
-      state.winPinned = !state.winPinned;
-      $("btnWinPin")?.classList.toggle("pinned", state.winPinned);
-      await window.v6WinSetTopMost?.(state.winPinned);
-      toast(state.winPinned ? "窗口已置顶" : "已取消窗口置顶", "info");
-    });
-    $("btnWinMin")?.addEventListener("click", () => window.v6WinMinimize?.());
-    $("btnWinMax")?.addEventListener("click", () => window.v6WinToggleMax?.());
-    $("btnWinClose")?.addEventListener("click", () => window.v6WinHide?.());
   }
 
-  // Theme (Default Dark matching the Apple-clean reference screenshot)
-  function applyTheme(theme) {
+  function systemIsDark() {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+
+  // manual=true pins the choice. Otherwise the page follows the system appearance.
+  function applyTheme(theme, manual) {
     const dark = theme !== "light";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-    localStorage.setItem("v6_theme", dark ? "dark" : "light");
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    if (manual) localStorage.setItem("v6_theme_override", dark ? "dark" : "light");
+    else localStorage.removeItem("v6_theme_override");
     $("iconSun")?.classList.toggle("hidden", !dark);
     $("iconMoon")?.classList.toggle("hidden", dark);
     if ($("lblThemeText")) $("lblThemeText").textContent = dark ? "浅色外观" : "深色外观";
@@ -283,7 +274,13 @@
     document.querySelectorAll("[data-theme-pick]").forEach((b) => {
       b.classList.toggle("active", (b.dataset.themePick === "dark") === dark);
     });
-    window.v6WinSetTheme?.(dark);
+    if (manual) window.v6WinSetTheme?.(dark);
+    else window.v6WinFollowSystem?.();
+  }
+
+  function followSystemTheme() {
+    if (localStorage.getItem("v6_theme_override")) return;
+    applyTheme(systemIsDark() ? "dark" : "light", false);
   }
 
   // Navigation (Supports "about" inline sub-page under "tools" + gliding blue sidebar pill)
@@ -357,6 +354,7 @@
       listen_port: Number($("inpListenPort").value || 0),
       active_game_id: gameId,
       bridge_mode: $("selBridgeMode").value || "auto",
+      transport_proto: $("selTransportProto")?.value || "auto",
       mtu_mode: $("selMTUMode").value || "auto",
       dry_run: $("inpDryRun").checked,
     };
@@ -392,6 +390,7 @@
     }
     if (room.listen_port) $("inpListenPort").value = String(room.listen_port);
     if (room.bridge_mode) $("selBridgeMode").value = room.bridge_mode;
+    if (room.transport_proto && $("selTransportProto")) $("selTransportProto").value = room.transport_proto;
     if (room.mtu_mode) $("selMTUMode").value = room.mtu_mode;
 
     // Safeguard: never overwrite user's explicit Dry-Run choice on subsequent SSE/polling frames.
@@ -408,13 +407,13 @@
     const isDry = activeDry || pendingDry;
     $("chkQuickVNIC").checked = !isDry;
     syncQuickToggleCard("cardQuickVNIC", !isDry, pop);
-    $("lblVnicSub").textContent = isDry ? "演练模式 (Mock)" : (st?.running ? "WinTun 已开启" : "WinTun 真实模式");
+    $("lblVnicSub").textContent = isDry ? "演练模式 (Mock)" : (st?.running ? "utun 已开启" : "utun 真实模式");
     const notice = $("dryRunNotice");
     if (isDry) {
       notice.classList.remove("hidden");
       $("dryRunNoticeText").textContent = activeDry
         ? "当前正运行无驱动演练模式 (Dry-Run)，仅使用内存模拟网卡；正式进游戏请开启虚拟网卡。"
-        : "已切换至无驱动演练模式 (Dry-Run)；正式进游戏前请切回真实 WinTun 网卡。";
+        : "已切换至无驱动演练模式 (Dry-Run)；正式进游戏前请切回真实 utun。";
     } else {
       notice.classList.add("hidden");
     }
@@ -540,6 +539,7 @@
     const dc = tel?.diag_code || "";
     if (m === "direct" || m === "punched") {
       if (tk === "lan_v4") return { text: "局域网直连", cls: "good" };
+      if (tk === "ipv6_tcp") return { text: "TCP 加密直连", cls: "good" };
       return m === "direct" ? { text: "零跳直连", cls: "good" } : { text: "打洞直连", cls: "good" };
     }
     if (m === "relayed") {
@@ -554,6 +554,7 @@
     }
     if (dc === "same_carrier_pool_isolation") return { text: "同池隔离", cls: "warn" };
     if (dc === "lan_ap_isolation") return { text: "AP 隔离", cls: "warn" };
+    if (dc === "asymmetric_direct_oneway") return { text: "单向受阻", cls: "warn" };
     if (m === "unreachable") return { text: "离线", cls: "" };
     return { text: "连接中", cls: "" };
   }
@@ -565,6 +566,28 @@
     syncQuickToggleCard("cardQuickRelay", Boolean(rcfg.allow_relay), false);
     const mode = !rcfg.allow_relay ? "direct" : (rcfg.auto_bypass_degraded ? "bypass" : "mesh");
     setModeSlider(mode);
+    const tp = rcfg.transport_proto || "auto";
+    if ($("selTransportProto") && document.activeElement !== $("selTransportProto")) {
+      $("selTransportProto").value = tp;
+    }
+    document.querySelectorAll("#segTransportProto .seg-pill").forEach((b) => {
+      b.classList.toggle("active", b.dataset.proto === tp);
+    });
+    if ($("lblTransportBadge") && $("lblTransportMode")) {
+      if (tp === "tcp") {
+        $("lblTransportBadge").textContent = "强制 TCP";
+        $("lblTransportBadge").className = "micro-pill good";
+        $("lblTransportMode").textContent = "已锁定 IPv6 TCP（传文件/抗限速）";
+      } else if (tp === "udp") {
+        $("lblTransportBadge").textContent = "强制 UDP";
+        $("lblTransportBadge").className = "micro-pill";
+        $("lblTransportMode").textContent = "已锁定仅走 UDP（最低游戏延迟）";
+      } else {
+        $("lblTransportBadge").textContent = "自动双模";
+        $("lblTransportBadge").className = "micro-pill good";
+        $("lblTransportMode").textContent = "UDP 优先 · 受阻自动切 TCP";
+      }
+    }
     $("statMaxHops").textContent = String(rcfg.max_relay_hops || 2);
     const rateTxt = rcfg.relay_rate_limit_kbps > 0 ? `${rcfg.relay_rate_limit_kbps} Kbps` : "不限速";
     $("lblMeshGroupSub").textContent = `${rcfg.allow_relay ? `全互联直连 + ≤${rcfg.max_relay_hops}跳中继` : "纯零跳直连"} · ${rateTxt}`;
@@ -700,7 +723,7 @@
           <div><span class="hm-k">收发</span><b>${esc(fmtBytes(tel.rx_bytes))} / ${esc(fmtBytes(tel.tx_bytes))}</b></div>
         </div>
         ${tel.vip_conflict ? `<div class="pc-note">VIP 冲突 · 建议改为 <b class="mono">${esc(tel.suggested_vip || "待分配")}</b></div>` : ""}
-        ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" ? " warn" : ""}">${esc(tel.diag_hint)}</div>` : ""}
+        ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" || tel.diag_code === "asymmetric_direct_oneway" ? " warn" : ""}">${esc(tel.diag_hint)}</div>` : ""}
         ${pt ? `<div class="pc-note">${esc(pt.verdict)}</div>` : ""}
         <div class="pc-acts">
           <button class="pill-btn ghost xs" data-act="ping" data-id="${esc(p.id)}">测速</button>
@@ -835,7 +858,7 @@
       <div>模式: <b>${esc(n.route_mode || "-")}</b> · 跳数: <b>${esc(n.relay_hops || 0)}</b></div>
       <div class="mono">路径: ${esc(pathText)}</div>
       <div class="mono">RTT: ${n.rtt_ms > 0 ? n.rtt_ms.toFixed(1) + " ms" : "-"} · 丢包: ${Number(n.loss_pct || 0).toFixed(0)}%</div>
-      ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" ? " warn" : ""}" style="margin-top:6px">${esc(tel.diag_hint)}</div>` : ""}
+      ${tel.diag_hint ? `<div class="pc-note${tel.diag_code === "same_carrier_pool_isolation" || tel.diag_code === "lan_ap_isolation" || tel.diag_code === "asymmetric_direct_oneway" ? " warn" : ""}" style="margin-top:6px">${esc(tel.diag_hint)}</div>` : ""}
     `;
   }
 
@@ -980,7 +1003,11 @@
       ? "同局域网单出口"
       : (probe.carrier_pool || probe.carrier_hint || (probe.lan_only_capable ? "局域网内网" : "IPv6 网络"));
     $("heroStableV6").textContent = probe.stable_v6 || (lanPrimary ? `LAN ${lanPrimary}` : "未检测到");
-    $("heroStableV6").title = probe.stable_v6 || (lanPrimary ? `局域网内网地址: ${lanPrimary}` : "");
+    let v6Title = probe.stable_v6 || (lanPrimary ? `局域网内网地址: ${lanPrimary}` : "");
+    if (probe.temp_v6 && probe.temp_v6 !== probe.stable_v6) {
+      v6Title += ` · 浏览器临时出口: ${probe.temp_v6}`;
+    }
+    $("heroStableV6").title = v6Title;
 
     const qTag = $("heroQualityTag");
     if (st.lan_only_mode) { qTag.textContent = "局域网单出口"; qTag.className = "micro-pill warn"; }
@@ -991,12 +1018,15 @@
     else { qTag.textContent = "待检测"; qTag.className = "micro-pill"; }
 
     // Top-right status check indicator
-    const hasConflict = Boolean(probe.conflicts?.has_tun_conflict);
+    const hasV4Conflict = Boolean(probe.conflicts?.has_tun_conflict);
+    const hasV6Conflict = Boolean(probe.conflicts?.has_ipv6_tun_conflict);
+    const hasConflict = hasV4Conflict || hasV6Conflict;
     const hasPoolAlert = Array.isArray(st.peers) && st.peers.some((p) => p.telemetry?.diag_code === "same_carrier_pool_isolation" && p.telemetry?.route_mode !== "relayed");
     $("btnProbe").classList.toggle("warn", hasConflict || hasPoolAlert || (!probe.has_global_v6 && !probe.lan_only_capable));
     $("conflictNotice").classList.toggle("hidden", !hasConflict);
+    $("btnFixConflict")?.classList.toggle("hidden", !hasV4Conflict);
     if (hasConflict) {
-      $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 低跃点冲突`;
+      $("conflictSummary").textContent = (probe.conflicts.recommendations || [])[0] || `检测到 ${probe.conflicts.proxy_name || "代理"} 路由共存提示（可保持代理继续工作）`;
     }
     syncDryRunUI(st);
 
@@ -1006,15 +1036,14 @@
     renderGameMismatch(st);
 
     // Row 2, Row 3 & Tools Menu Live Summaries
-    $("lblRelayPortSub").textContent = st.room?.listen_port ? `UDP ${st.room.listen_port}` : "UDP 随机端口";
+    $("lblRelayPortSub").textContent = st.room?.listen_port ? `UDP/TCP ${st.room.listen_port}` : "UDP/TCP 随机端口";
     $("lblActiveGame").textContent = st.active_game?.name || "通用局域网模式";
     $("lblActiveGameSub").textContent = `MTU ${st.nic?.mtu || 1500} · ${st.active_bridge || st.room?.bridge_mode || "auto"}`;
     const fwCnt = (fw.active_rules || []).length;
     $("statFwRules").textContent = String(fwCnt);
-    if ($("drawerFwCount")) $("drawerFwCount").textContent = `${fwCnt} 条`;
     if ($("menuNetworkVal")) {
       const isDry = Boolean(st?.running ? st?.room?.dry_run : $("inpDryRun").checked);
-      $("menuNetworkVal").textContent = `${vip} · ${isDry ? "Dry-Run" : "WinTun"}`;
+      $("menuNetworkVal").textContent = `${vip} · ${isDry ? "Dry-Run" : "utun"}`;
     }
     if ($("menuDiagVal")) {
       $("menuDiagVal").textContent = hasPoolAlert
@@ -1048,7 +1077,7 @@
   }
 
   async function saveRoutingNow(patch = {}) {
-    const cur = state.status?.routing || { allow_relay: true, auto_bypass_degraded: false, max_relay_hops: 2, relay_rate_limit_kbps: 0 };
+    const cur = state.status?.routing || { allow_relay: true, auto_bypass_degraded: false, max_relay_hops: 2, relay_rate_limit_kbps: 0, transport_proto: $("selTransportProto")?.value || "auto" };
     const payload = { ...cur, ...patch };
     const res = await api("/api/routing/config", { method: "POST", body: JSON.stringify(payload) });
     state.routingDirty = false;
@@ -1125,7 +1154,7 @@
       switchView("tools");
       requestAnimationFrame(() => openDrawer("routing"));
     });
-    $("btnThemeToggle").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+    $("btnThemeToggle").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true));
 
     // Tools Grouped Menu -> Silky Right Slide-Over Drawers & About Sub-page
     document.querySelectorAll("[data-drawer]").forEach((btn) => {
@@ -1141,7 +1170,7 @@
       if (act === "preflight") $("btnRunPreflight")?.click();
     });
     document.querySelectorAll("[data-theme-pick]").forEach((btn) => {
-      btn.addEventListener("click", () => applyTheme(btn.dataset.themePick));
+      btn.addEventListener("click", () => applyTheme(btn.dataset.themePick, true));
     });
     $("btnOpenAbout")?.addEventListener("click", () => switchView("about"));
     $("btnHeaderBack")?.addEventListener("click", () => switchView("tools"));
@@ -1238,7 +1267,7 @@
       } catch (err) { toast(err.message, "err"); }
     });
 
-    // Row 2 Quick Virtual NIC Switch (ON = real WinTun, OFF = Dry-Run)
+    // Row 2 Quick Virtual NIC Switch (ON = real utun, OFF = Dry-Run)
     $("chkQuickVNIC").addEventListener("change", async () => {
       const useReal = $("chkQuickVNIC").checked;
       $("inpDryRun").checked = !useReal;
@@ -1246,7 +1275,7 @@
       localStorage.setItem("v6_dry_run", state.dryRunPref);
       syncDryRunUI(state.status, true);
       if (state.status?.running) await restartEngineWithCurrentConfig();
-      else toast(useReal ? "已切回 WinTun 真实网卡" : "已切换至演练模式 (Dry-Run)", "info");
+      else toast(useReal ? "已切回 utun" : "已切换至演练模式 (Dry-Run)", "info");
     });
 
     // Row 3 Card 1 Role Switch & One-Click Copy (Virtual IP + Public IPv6 + Large v6e:// Code)
@@ -1281,6 +1310,40 @@
     };
     $("btnCopyJoinCode")?.addEventListener("click", doCopyJoinCode);
     $("btnCopyCodeLink")?.addEventListener("click", doCopyJoinCode);
+    $("btnPasteJoinCode")?.addEventListener("click", async () => {
+      try {
+        if (!navigator.clipboard?.readText) return toast("当前环境不支持读取剪贴板，请在输入框 Ctrl+V", "warn");
+        const txt = (await navigator.clipboard.readText() || "").trim();
+        if (!txt) return toast("剪贴板为空", "warn");
+        $("inpPeerCode").value = txt;
+        if (txt.startsWith("v6e://")) {
+          await doAddPeer();
+        } else {
+          $("inpPeerCode").focus();
+          toast("已粘贴内容，请确认格式后点击「加入」", "info");
+        }
+      } catch (_) {
+        toast("剪贴板权限受限，请直接在下方输入框 Ctrl+V", "warn");
+      }
+    });
+    const applyTransportProto = async (proto) => {
+      const targetProto = proto || "auto";
+      if ($("selTransportProto")) $("selTransportProto").value = targetProto;
+      try {
+        const updated = await saveRoutingNow({ transport_proto: targetProto });
+        renderRoutingControls(updated || { ...(state.status?.routing || { allow_relay: true, max_relay_hops: 2, relay_rate_limit_kbps: 0 }), transport_proto: targetProto });
+        toast(`传输协议已切换为：${targetProto === "tcp" ? "强制 TCP (IPv6 TCP)" : (targetProto === "udp" ? "强制 UDP" : "自动双模 (UDP优先/TCP兜底)")}`, "ok");
+        await refreshStatus();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+    document.querySelectorAll("#segTransportProto .seg-pill").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        applyTransportProto(btn.dataset.proto);
+      });
+    });
     $("txtJoinCode")?.addEventListener("click", () => {
       const el = $("txtJoinCode");
       if (!el.value.trim()) return toast("请先启动组网生成 v6e:// 加入码", "warn");
@@ -1346,13 +1409,18 @@
       localStorage.setItem("v6_dry_run", "0");
       syncDryRunUI(state.status);
       if (state.status?.running) await restartEngineWithCurrentConfig();
-      else toast("已切回真实 WinTun 网卡", "ok");
+      else toast("已切回 utun", "ok");
+    });
+    $("btnCopyClashRule")?.addEventListener("click", async () => {
+      const rule = "tun:\n  route-exclude-address:\n    - 10.66.0.0/16\n    - 224.0.0.0/4\n    - 255.255.255.255/32\n";
+      await copyText(rule, $("btnCopyClashRule"), "Clash/Mihomo 共存绕过规则");
     });
     $("btnFixConflict").addEventListener("click", async () => {
       $("selBridgeMode").value = "sendto_redirect";
       if (state.status?.running) await restartEngineWithCurrentConfig();
       else toast("已切换广播桥接为 sendto_redirect", "ok");
     });
+    $("selTransportProto")?.addEventListener("change", () => applyTransportProto($("selTransportProto").value));
     $("btnApplyVIPSuggest").addEventListener("click", async () => {
       try {
         const res = await api("/api/mesh/apply-vip", { method: "POST" });
@@ -1416,7 +1484,8 @@
           const el = document.createElement("div");
           el.className = "pf-row";
           const cls = it.level === "ok" ? "good" : it.level === "warn" ? "warn" : "";
-          el.innerHTML = `<div><div class="set-t">${esc(it.name)}</div><div class="set-d">${esc(it.detail || "")}</div></div><span class="micro-pill ${cls}">${esc(it.summary)}</span>`;
+          const sub = it.sub_detail ? `<div class="set-d">${esc(it.sub_detail)}</div>` : "";
+          el.innerHTML = `<div><div class="set-t">${esc(it.name)}</div><div class="set-d">${esc(it.detail || "")}</div>${sub}</div><span class="micro-pill ${cls}">${esc(it.summary)}</span>`;
           host.appendChild(el);
         }
         toast(res.overall_ready ? "体检通过" : "体检存在提示项", res.overall_ready ? "ok" : "warn");
@@ -1506,6 +1575,7 @@
           auto_bypass_degraded: $("chkAutoBypass").checked,
           max_relay_hops: state.selectedHops,
           relay_rate_limit_kbps: rate,
+          transport_proto: $("selTransportProto")?.value || "auto",
         });
         toast(limOn ? `路由策略已保存（限速 ${rate} Kbps）` : "路由策略已保存（不限速）", "ok");
         await refreshStatus();
@@ -1547,7 +1617,7 @@
       } catch (err) { toast(err.message, "err"); }
     });
     $("btnShutdownApp").addEventListener("click", async () => {
-      if (!confirm("确定彻底退出 v6_4Each？（将关闭虚拟网卡、清理本次防火墙规则并移除托盘图标）")) return;
+      if (!confirm("确定彻底退出 v6_4Each？（将关闭 utun 并清理本次会话）")) return;
       try {
         await api("/api/shutdown", { method: "POST" });
         $("shutdownOverlay").classList.remove("hidden");
@@ -1558,7 +1628,13 @@
 
   // Boot
   initNativeChrome();
-  applyTheme(localStorage.getItem("v6_theme") || "dark");
+  window.v6ApplySystemTheme = followSystemTheme;
+  const savedOverride = localStorage.getItem("v6_theme_override");
+  if (savedOverride === "dark" || savedOverride === "light") applyTheme(savedOverride, true);
+  else followSystemTheme();
+  const schemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  if (schemeQuery.addEventListener) schemeQuery.addEventListener("change", followSystemTheme);
+  else if (schemeQuery.addListener) schemeQuery.addListener(followSystemTheme);
   bindEvents();
   drawSingleSpark($("sparkTxLine"), $("sparkTxArea"), state.txDisp);
   drawSingleSpark($("sparkRxLine"), $("sparkRxArea"), state.rxDisp);

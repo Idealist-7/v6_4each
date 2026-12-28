@@ -162,6 +162,9 @@ func (t *PureIPv6Transport) computePeerDiagLocked(s *peerSession, now time.Time)
 		if s.endpoint.IsValid() && s.endpoint.Addr().Is4() {
 			return "lan_v4", "lan_direct_optimal", "同局域网内网直连（<1ms · 不经过运营商出口）"
 		}
+		if tc, _ := t.chooseTCPConnForSessionLocked(s, now); tc != nil {
+			return "ipv6_tcp", "ipv6_tcp_active", "已通过 IPv6 TCP 加密隧道直连（UDP 受限兜底或大文件传输优化）"
+		}
 		return "ipv6", "", ""
 
 	default:
@@ -177,6 +180,10 @@ func (t *PureIPv6Transport) computePeerDiagLocked(s *peerSession, now time.Time)
 		if stuck && s.sameLAN {
 			return transportKind, "lan_ap_isolation",
 				"同局域网直连超时，可能被路由器或手机热点「AP 客户端隔离」拦截；请关闭 AP 隔离或接入外网队友中继"
+		}
+		if !s.directConfirmed && !s.lastDirectSeenTime().IsZero() && !s.punchStartedAt.IsZero() && now.Sub(s.punchStartedAt) >= 2*time.Second {
+			return transportKind, "asymmetric_direct_oneway",
+				"已收到对方直连包，但本机回包未到达对方（对方入站可能被防火墙 / Hyper-V / 运营商阻断，或所选 IPv6 地址不可回程）"
 		}
 		return transportKind, "", ""
 	}

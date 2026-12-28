@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"v6_4each/internal/core"
 	"v6_4each/internal/obs"
@@ -71,8 +72,58 @@ func exeDir() string {
 	return filepath.Dir(exe)
 }
 
+// activeDesktop is set before the native window run loop blocks, so shutdown
+// and focus from the page can reach it while that loop is still running.
+var activeDesktop platformDesktopWindow
+
 func exeLogDir() string {
-	return filepath.Join(exeDir(), "logs")
+	var candidates []string
+	exe, err := os.Executable()
+	if err == nil && appBundlePath(exe) != "" {
+		if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+			candidates = append(candidates, filepath.Join(dir, "v6_4Each", "logs"))
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates, filepath.Join(home, "Library", "Logs", "v6_4Each"))
+		}
+	}
+	candidates = append(candidates, filepath.Join(exeDir(), "logs"))
+	for _, dir := range candidates {
+		if writableDir(dir) {
+			return dir
+		}
+	}
+	return filepath.Join(os.TempDir(), "v6_4Each-logs")
+}
+
+func appBundlePath(exe string) string {
+	exe = filepath.Clean(exe)
+	macos := filepath.Dir(exe)
+	if filepath.Base(macos) != "MacOS" {
+		return ""
+	}
+	contents := filepath.Dir(macos)
+	if filepath.Base(contents) != "Contents" {
+		return ""
+	}
+	app := filepath.Dir(contents)
+	if !strings.HasSuffix(app, ".app") {
+		return ""
+	}
+	return app
+}
+
+func writableDir(dir string) bool {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".write-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	return os.Remove(name) == nil
 }
 
 func uiProfileDir() string {

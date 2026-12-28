@@ -40,8 +40,8 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "gameMismatchNotice") || !strings.Contains(rec.Body.String(), "btnExitDryRun") {
 		t.Fatalf("expected embedded index.html to expose rule-mismatch & exit-dry-run controls")
 	}
-	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") {
-		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, and btnSaveRouting")
+	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") {
+		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, and btnCopyClashRule")
 	}
 	if strings.Contains(rec.Body.String(), "https://") || strings.Contains(rec.Body.String(), "http://") {
 		t.Fatalf("embedded index.html must have zero external CDN references")
@@ -60,8 +60,8 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	var out struct {
 		Games []core.GameProfile `json:"games"`
 	}
-	if err := json.Unmarshal(recGames.Body.Bytes(), &out); err != nil || len(out.Games) != 5 {
-		t.Fatalf("expected 5 embedded games (including open_world and generic_lan), got %d (err=%v)", len(out.Games), err)
+	if err := json.Unmarshal(recGames.Body.Bytes(), &out); err != nil || len(out.Games) != 6 {
+		t.Fatalf("expected 6 embedded games (including open_world, generic_lan, and file_transfer), got %d (err=%v)", len(out.Games), err)
 	}
 
 	// Custom generic game rule configuration
@@ -113,9 +113,9 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 		t.Fatalf("unexpected /api/mesh/topology response: %d %s", topoRec.Code, topoRec.Body.String())
 	}
 
-	// Verify /api/routing/config update & readback
+	// Verify /api/routing/config update & readback (including transport_proto)
 	rtReq := httptest.NewRequest(http.MethodPost, "/api/routing/config",
-		bytes.NewBufferString(`{"allow_relay":true,"auto_bypass_degraded":true,"max_relay_hops":3,"relay_rate_limit_kbps":8192}`))
+		bytes.NewBufferString(`{"allow_relay":true,"auto_bypass_degraded":true,"max_relay_hops":3,"relay_rate_limit_kbps":8192,"transport_proto":"tcp"}`))
 	rtRec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(rtRec, rtReq)
 	if rtRec.Code != http.StatusOK {
@@ -125,7 +125,7 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 		OK      bool                       `json:"ok"`
 		Routing core.ResolvedRoutingConfig `json:"routing"`
 	}
-	if err := json.Unmarshal(rtRec.Body.Bytes(), &rtResp); err != nil || !rtResp.OK || rtResp.Routing.MaxRelayHops != 3 || !rtResp.Routing.AutoBypassDegraded || rtResp.Routing.RelayRateLimitKbps != 8192 {
+	if err := json.Unmarshal(rtRec.Body.Bytes(), &rtResp); err != nil || !rtResp.OK || rtResp.Routing.MaxRelayHops != 3 || !rtResp.Routing.AutoBypassDegraded || rtResp.Routing.RelayRateLimitKbps != 8192 || rtResp.Routing.TransportProto != "tcp" {
 		t.Fatalf("unexpected routing config response: %+v", rtResp)
 	}
 
@@ -220,5 +220,53 @@ func TestBuildPreflightItemsLANAndCarrierPool(t *testing.T) {
 	}
 	if !foundPoolWarn || !foundAnchorOK {
 		t.Fatalf("expected carrier_pool warn and lan_anchor ok, got %+v", items2)
+	}
+
+	// 3. Different TempV6 from StableV6 shows browser/speedtest temporary egress note in ipv6 detail
+	repDualV6 := core.SelfProbeReport{
+		HasGlobalV6: true,
+		StableV6:    "2409:8a4c:c15:5d51:bec0:7605:d768:cc1a",
+		TempV6:      "2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38",
+		CarrierHint: "中国移动宽带",
+		OutboundOK:  true,
+	}
+	items3, _ := buildPreflightItems(repDualV6, core.EngineStatus{}, nil, nil)
+	foundTempNote := false
+	for _, it := range items3 {
+		if it.ID == "ipv6" && it.Detail == repDualV6.StableV6 && strings.Contains(it.SubDetail, repDualV6.TempV6) {
+			foundTempNote = true
+		}
+	}
+	if !foundTempNote {
+		t.Fatalf("expected ipv6 preflight Detail==StableV6 and SubDetail containing TempV6 (%s), got %+v", repDualV6.TempV6, items3)
+	}
+
+	// 4. Proxy TUN coexistence + IPv6 TUN route conflict preflight
+	repProxy := core.SelfProbeReport{
+		HasGlobalV6: true,
+		StableV6:    "2409:8a4c:c15:5d51::2",
+		CarrierHint: "中国移动宽带",
+		OutboundOK:  true,
+		Conflicts: core.ConflictReport{
+			HasTunConflict:     true,
+			HasIPv6TunConflict: true,
+			ProxyName:          "FlClash",
+		},
+	}
+	items4, ready4 := buildPreflightItems(repProxy, core.EngineStatus{ActiveBridge: "sendto_redirect"}, nil, nil)
+	if !ready4 {
+		t.Fatalf("expected coexistence mode to remain ready, items=%+v", items4)
+	}
+	foundV6ProxyWarn, foundV4CoexistOK := false, false
+	for _, it := range items4 {
+		if it.ID == "proxy_v6" && it.Level == "warn" && strings.Contains(it.Detail, "无需关闭代理") {
+			foundV6ProxyWarn = true
+		}
+		if it.ID == "proxy" && it.Level == "ok" && strings.Contains(it.Summary, "共存") {
+			foundV4CoexistOK = true
+		}
+	}
+	if !foundV6ProxyWarn || !foundV4CoexistOK {
+		t.Fatalf("expected proxy_v6 warn and proxy ok coexist notice, got %+v", items4)
 	}
 }

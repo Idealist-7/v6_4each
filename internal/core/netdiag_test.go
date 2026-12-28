@@ -22,6 +22,16 @@ func TestSameCellularPoolDetection(t *testing.T) {
 	if same3, _, _ := CheckSameCellularPool(unicomWinB, unicomBroadband); same3 {
 		t.Fatal("cellular 2408:84xx vs fixed broadband 2408:82xx must NOT trigger same-cellular-pool")
 	}
+
+	// Ensure China Mobile broadband 2409:8a4c (e.g. Wuhan Hyper-V server) is NOT shadowed by 2409:8900::/24 cellular!
+	mobFixed := ClassifyCarrierV6(netip.MustParseAddr("2409:8a4c:c15:5d51:7956:e1de:9ea2:ff38"))
+	if mobFixed.Cellular || mobFixed.Carrier != "中国移动宽带" {
+		t.Fatalf("expected China Mobile broadband (Cellular=false), got %+v", mobFixed)
+	}
+	mobCell := ClassifyCarrierV6(netip.MustParseAddr("2409:893d:e6a:836c:e7d5:3bee:85c8:2d4a"))
+	if !mobCell.Cellular || mobCell.Carrier != "中国移动 4G/5G" {
+		t.Fatalf("expected China Mobile 4G/5G (Cellular=true), got %+v", mobCell)
+	}
 }
 
 func TestSameIPv6OnLinkAndLANMatching(t *testing.T) {
@@ -44,5 +54,35 @@ func TestSameIPv6OnLinkAndLANMatching(t *testing.T) {
 	})
 	if len(matched) != 1 || matched[0].String() != "192.168.1.88:52866" {
 		t.Fatalf("unexpected matched LAN endpoints: %+v", matched)
+	}
+}
+
+func TestIsExcludedVirtualAdapterAllowsHyperVAndKVMGuests(t *testing.T) {
+	allowed := []string{
+		"以太网 Microsoft Hyper-V Network Adapter",
+		"Ethernet Microsoft Hyper-V Ethernet Network Adapter",
+		"Ethernet Red Hat VirtIO Ethernet Adapter",
+		"Ethernet vmxnet3 Ethernet Adapter",
+		"WLAN Intel(R) Wi-Fi 6E AX211 160MHz",
+	}
+	for _, name := range allowed {
+		if IsExcludedVirtualAdapter(name) {
+			t.Fatalf("guest/physical adapter %q must NOT be excluded", name)
+		}
+	}
+
+	excluded := []string{
+		"vEthernet (WSL (Hyper-V firewall)) Hyper-V Virtual Ethernet Adapter",
+		"vEthernet (Default Switch) Hyper-V Virtual Ethernet Adapter",
+		"以太网 5 VirtualBox Host-Only Ethernet Adapter",
+		"VMware Network Adapter VMnet8",
+		"FlClash Meta Tunnel",
+		"以太网 3 Netease UU TAP-Win32 Adapter V9.21",
+		"v6lan Wintun Userspace Tunnel",
+	}
+	for _, name := range excluded {
+		if !IsExcludedVirtualAdapter(name) {
+			t.Fatalf("virtual/proxy/host-only adapter %q MUST be excluded", name)
+		}
 	}
 }

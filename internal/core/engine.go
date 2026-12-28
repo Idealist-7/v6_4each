@@ -352,9 +352,10 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 		PubKeyB64:   base64.StdEncoding.EncodeToString(e.pubKey[:]),
 		StableV6:    stableV6,
 		Port:        cfg.ListenPort,
-		VirtualIP:   cfg.LocalVIP,
-		InboundOpen: rep.InboundUDP,
-		RoomID:      cfg.RoomID,
+		VirtualIP:      cfg.LocalVIP,
+		InboundOpen:    rep.InboundUDP,
+		TransportProto: NormalizeTransportProto(cfg.TransportProto),
+		RoomID:         cfg.RoomID,
 		Role:        cfg.Role,
 		GameID:      cfg.ActiveGameID,
 	}
@@ -370,6 +371,15 @@ func (e *Engine) Start(ctx context.Context, cfg RoomConfig) error {
 			bindPort = e.savedLastPort
 		}
 		err := e.deps.Transport.Start(runCtx, stableV6, bindPort, e.privKey, desc)
+		if err != nil && cfg.ListenPort == 0 && bindPort != 0 {
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-runCtx.Done():
+				timer.Stop()
+			case <-timer.C:
+				err = e.deps.Transport.Start(runCtx, stableV6, bindPort, e.privKey, desc)
+			}
+		}
 		if err != nil && cfg.ListenPort == 0 && bindPort != 0 {
 			e.log.Warn("saved port unavailable; picking new random high port", "old_port", bindPort, "err", err)
 			err = e.deps.Transport.Start(runCtx, stableV6, 0, e.privKey, desc)
@@ -525,11 +535,29 @@ func (e *Engine) processOutboundNICPacket(pkt []byte) {
 		}
 	}
 
-	// Unicast IPv4 fast path: clamp TCP SYN MSS <= 1116 so MTU 1500 stays legacy-compatible
-	// without double-fragmenting TCP segments across the 1170B IPv6 PMTU-safe tunnel.
-	ClampIPv4TCPMSS(pkt, DefaultMaxTCPMSS)
+	// Unicast IPv4 fast path: clamp TCP SYN MSS <= 1068 on UDP/relay to prevent double fragmentation,
+	// or allow full 1440B MSS when traversing outer IPv6 TCP overlay.
+	ClampIPv4TCPMSS(pkt, e.tcpMSSLimitForPeer(dst))
 	e.deps.Obs.Tap.AddUnicastTx(uint64(len(pkt)))
 	_ = e.deps.Transport.SendUnicast(dst, pkt)
+}
+
+func (e *Engine) tcpMSSLimitForPeer(peerVIP netip.Addr) uint16 {
+	e.mu.RLock()
+	forcedTCP := NormalizeTransportProto(e.cfg.TransportProto) == "tcp"
+	e.mu.RUnlock()
+	if forcedTCP {
+		return TCPOverlayMaxTCPMSS
+	}
+	type tcpPeerChecker interface {
+		PeerUsesTCP(vip netip.Addr) bool
+	}
+	if e.deps.Transport != nil && peerVIP.IsValid() {
+		if tc, ok := e.deps.Transport.(tcpPeerChecker); ok && tc.PeerUsesTCP(peerVIP) {
+			return TCPOverlayMaxTCPMSS
+		}
+	}
+	return DefaultMaxTCPMSS
 }
 
 func (e *Engine) handleInboundTunnelPacket(srcPeerID string, srcVIP netip.Addr, pkt []byte) {
@@ -564,7 +592,7 @@ func (e *Engine) handleInboundTunnelPacket(srcPeerID string, srcVIP netip.Addr, 
 			return
 		}
 	}
-	ClampIPv4TCPMSS(pkt, DefaultMaxTCPMSS)
+	ClampIPv4TCPMSS(pkt, e.tcpMSSLimitForPeer(srcVIP))
 	e.deps.Obs.Tap.AddUnicastRx(uint64(len(pkt)))
 	_ = nic.WritePacket(pkt)
 }
@@ -801,6 +829,7 @@ func (e *Engine) ConfigureGenericGame(ctx context.Context, broadcastAll bool, cu
 			Name:               "通用局域网模式 (全部游戏 / 自定义)",
 			VersionHint:        "红警2 / 帝国时代 / 星际 / 求生之路等通用 IPv4 局域网",
 			AllowMulticast:     true,
+			MulticastEndpoints: []string{"224.0.2.60:4445", "224.0.0.167:53317"},
 			VirtualMTU:         DefaultVirtualMTU,
 			BroadcastDirection: BcastBidirectional,
 			MinSubnetPrefix:    16,
@@ -810,6 +839,9 @@ func (e *Engine) ConfigureGenericGame(ctx context.Context, broadcastAll bool, cu
 	}
 	game.BroadcastAllPorts = broadcastAll
 	game.AllowMulticast = true
+	if len(game.MulticastEndpoints) == 0 {
+		game.MulticastEndpoints = []string{"224.0.2.60:4445", "224.0.0.167:53317"}
+	}
 	if game.VirtualMTU == 0 {
 		game.VirtualMTU = DefaultVirtualMTU
 	}
@@ -997,6 +1029,8 @@ func (e *Engine) Stop(ctx context.Context) error {
 	if e.deps.Firewall != nil {
 		_ = e.deps.Firewall.Cleanup(ctx)
 	}
+	e.persistMu.Lock()
+	e.persistMu.Unlock()
 	e.deps.Bus.Publish(Event{Topic: TopicStatusChanged, Payload: e.Status()})
 	e.log.Info("v6_4each engine stopped")
 	return nil

@@ -100,6 +100,12 @@ func (s *Server) routes() {
 			_, _ = w.Write(data)
 			return
 		}
+		if r.URL.Path == "/favicon.ico" {
+			data, _ := fs.ReadFile(sub, "logo.svg")
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write(data)
+			return
+		}
 		if len(r.URL.Path) > 8 && r.URL.Path[:8] == "/assets/" {
 			r.URL.Path = r.URL.Path[7:]
 			fileSrv.ServeHTTP(w, r)
@@ -187,6 +193,7 @@ func (s *Server) routes() {
 			ListenPort         uint16 `json:"listen_port"`
 			ActiveGameID       string `json:"active_game_id"`
 			BridgeMode         string `json:"bridge_mode"`
+			TransportProto     string `json:"transport_proto"`
 			MTUMode            string `json:"mtu_mode"`
 			DryRun             bool   `json:"dry_run"`
 			AllowRelay         *bool  `json:"allow_relay,omitempty"`
@@ -216,6 +223,7 @@ func (s *Server) routes() {
 			ListenPort:         body.ListenPort,
 			ActiveGameID:       body.ActiveGameID,
 			BridgeMode:         body.BridgeMode,
+			TransportProto:     body.TransportProto,
 			MTUMode:            body.MTUMode,
 			DryRun:             body.DryRun,
 			AllowRelay:         prevRoom.AllowRelay,
@@ -673,11 +681,12 @@ func (s *Server) statusSnapshot() map[string]any {
 }
 
 type preflightItem struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Level   string `json:"level"` // "ok" | "warn" | "error"
-	Summary string `json:"summary"`
-	Detail  string `json:"detail"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Level     string `json:"level"` // "ok" | "warn" | "error"
+	Summary   string `json:"summary"`
+	Detail    string `json:"detail"`
+	SubDetail string `json:"sub_detail,omitempty"`
 }
 
 func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings []core.PeerPingReport, probeErr error) ([]preflightItem, bool) {
@@ -689,12 +698,17 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 		if rep.OutboundOK {
 			rttText = "国内直连 RTT " + strconv.FormatFloat(rep.OutboundRTTMs, 'f', 1, 64) + " ms"
 		}
+		subDetail := ""
+		if rep.TempV6 != "" && rep.TempV6 != rep.StableV6 {
+			subDetail = "临时出口: " + rep.TempV6
+		}
 		items = append(items, preflightItem{
-			ID:      "ipv6",
-			Name:    "本机全局 IPv6 与线路",
-			Level:   "ok",
-			Summary: rep.CarrierHint + " · " + rttText,
-			Detail:  rep.StableV6,
+			ID:        "ipv6",
+			Name:      "本机全局 IPv6 与线路",
+			Level:     "ok",
+			Summary:   rep.CarrierHint + " · " + rttText,
+			Detail:    rep.StableV6,
+			SubDetail: subDetail,
 		})
 	} else if rep.LANOnlyCapable && len(rep.LANAddrs) > 0 {
 		items = append(items, preflightItem{
@@ -823,6 +837,20 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 		})
 	}
 
+	if rep.Conflicts.HasIPv6TunConflict {
+		proxyName := rep.Conflicts.ProxyName
+		if proxyName == "" {
+			proxyName = "代理 TUN"
+		}
+		items = append(items, preflightItem{
+			ID:      "proxy_v6",
+			Name:    "IPv6 全局路由检查",
+			Level:   "warn",
+			Summary: "「" + proxyName + "」接管了默认 IPv6 路由 (::/0)",
+			Detail:  "无需关闭代理（不影响正常工作与网页代理）；请在代理软件中仅关闭「IPv6 路由 / TUN IPv6」即可共存直连",
+		})
+	}
+
 	if rep.Conflicts.HasTunConflict {
 		mode := st.Room.BridgeMode
 		if st.ActiveBridge != "" {
@@ -837,16 +865,16 @@ func buildPreflightItems(rep core.SelfProbeReport, st core.EngineStatus, pings [
 				ID:      "proxy",
 				Name:    "局域网广播路由",
 				Level:   "ok",
-				Summary: "已预设绕过「" + proxyName + "」",
-				Detail:  "低跃点接管已通过定向广播兼容处理，不拦游戏搜房",
+				Summary: "可与「" + proxyName + "」共存 ✓",
+				Detail:  "无需关闭代理（不影响正常工作）；已启用定向广播兼容，也可一键复制 Clash 绕过规则",
 			})
 		} else {
 			items = append(items, preflightItem{
 				ID:      "proxy",
 				Name:    "局域网广播路由",
 				Level:   "warn",
-				Summary: "「" + proxyName + "」抢占默认路由",
-				Detail:  "可能吞掉 255.255.255.255 广播；建议切为 sendto_redirect 或暂关第三方代理/加速器",
+				Summary: "「" + proxyName + "」抢占 IPv4 默认路由",
+				Detail:  "无需关闭代理；建议切换 sendto_redirect，或在 Clash/Mihomo 配置中加入 route-exclude-address: [10.66.0.0/16, 224.0.0.0/4, 255.255.255.255/32]",
 			})
 		}
 	} else {

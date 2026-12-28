@@ -96,6 +96,9 @@ func main() {
 	if len(os.Args) > 1 {
 		sub = os.Args[1]
 	}
+	if strings.HasPrefix(sub, "-psn_") {
+		sub = "ui"
+	}
 	plat.AttachConsole(sub)
 
 	// In GUI mode (-H windowsgui), avoid console writes so logs live cleanly in exe-relative logs/*.jsonl + WebUI SSE.
@@ -140,8 +143,9 @@ func main() {
 		port := fs.Uint("port", 0, "UDP listen port (0 = random safe high port 32768-59999)")
 		gameID := fs.String("game", "war3_124e", "game profile ID")
 		bridge := fs.String("bridge", "auto", "auto|metric|sendto_redirect")
+		proto := fs.String("proto", "auto", "overlay transport protocol: auto|udp|tcp")
 		peerCode := fs.String("peer", "", "peer v6e:// join code")
-		dryRun := fs.Bool("dry-run", false, "use in-memory mock NIC (no admin/wintun required)")
+		dryRun := fs.Bool("dry-run", false, "use the in-memory NIC instead of utun")
 		statePath := fs.String("state", defaultStatePath(), "persistent identity/state file path")
 		_ = fs.Parse(os.Args[2:])
 
@@ -162,14 +166,15 @@ func main() {
 		defer stop()
 
 		err = eng.Start(ctx, core.RoomConfig{
-			LocalName:    *name,
-			Role:         sub,
-			Subnet:       netip.MustParsePrefix("10.66.0.0/16"),
-			LocalVIP:     vip,
-			ListenPort:   uint16(*port),
-			ActiveGameID: *gameID,
-			BridgeMode:   *bridge,
-			DryRun:       *dryRun,
+			LocalName:      *name,
+			Role:           sub,
+			Subnet:         netip.MustParsePrefix("10.66.0.0/16"),
+			LocalVIP:       vip,
+			ListenPort:     uint16(*port),
+			ActiveGameID:   *gameID,
+			BridgeMode:     *bridge,
+			TransportProto: *proto,
+			DryRun:         *dryRun,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "start failed: %v\n", err)
@@ -189,7 +194,7 @@ func main() {
 	case "ui":
 		fs := flag.NewFlagSet("ui", flag.ExitOnError)
 		addr := fs.String("addr", "127.0.0.1:17640", "WebUI listen address")
-		dryRun := fs.Bool("dry-run", false, "use mock NIC instead of WinTun")
+		dryRun := fs.Bool("dry-run", false, "use the in-memory NIC instead of utun")
 		noOpen := fs.Bool("no-open", false, "do not auto-open browser window")
 		noElevate := fs.Bool("no-elevate", false, "skip automatic UAC elevation prompt")
 		noTray := fs.Bool("no-tray", false, "disable Windows system tray icon")
@@ -245,7 +250,15 @@ func main() {
 
 		srv.SetOnShutdown(func() {
 			hub.Root.Info("graceful shutdown requested from WebUI")
+			if activeDesktop != nil {
+				activeDesktop.Close()
+			}
 			shutdown()
+		})
+		srv.SetOnFocus(func() {
+			if activeDesktop != nil {
+				activeDesktop.ShowAndFocus()
+			}
 		})
 
 		var desktopWin platformDesktopWindow

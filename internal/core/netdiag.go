@@ -17,13 +17,13 @@ type CarrierPoolInfo struct {
 }
 
 var (
-	prefixUnicomCell  = netip.MustParsePrefix("2408:8400::/22") // China Unicom 4G/5G cellular
-	prefixUnicomFixed = netip.MustParsePrefix("2408:8200::/22") // China Unicom fixed broadband
-	prefixMobileCell  = netip.MustParsePrefix("2409:8900::/22") // China Mobile 4G/5G cellular
-	prefixMobileFixed = netip.MustParsePrefix("2409:8a00::/22") // China Mobile fixed broadband
-	prefixTelecomCell = netip.MustParsePrefix("240e:0400::/22") // China Telecom 4G/5G cellular
-	prefixTelecomFix1 = netip.MustParsePrefix("240e:0300::/22") // China Telecom fixed broadband
-	prefixTelecomFix2 = netip.MustParsePrefix("240e:0200::/22")
+	prefixUnicomCell  = netip.MustParsePrefix("2408:8400::/22") // China Unicom 4G/5G cellular (2408:8400..2408:87ff)
+	prefixUnicomFixed = netip.MustParsePrefix("2408:8200::/23") // China Unicom fixed broadband (2408:8200..2408:83ff)
+	prefixMobileCell  = netip.MustParsePrefix("2409:8900::/24") // China Mobile 4G/5G cellular (2409:8900..2409:89ff)
+	prefixMobileFixed = netip.MustParsePrefix("2409:8a00::/23") // China Mobile fixed broadband (2409:8a00..2409:8bff, incl. 2409:8a4c)
+	prefixTelecomCell = netip.MustParsePrefix("240e:0400::/22") // China Telecom 4G/5G cellular (240e:0400..240e:07ff)
+	prefixTelecomFix1 = netip.MustParsePrefix("240e:0300::/24") // China Telecom fixed broadband
+	prefixTelecomFix2 = netip.MustParsePrefix("240e:0200::/24")
 	prefixCERNET      = netip.MustParsePrefix("2001:da8::/32")
 
 	prefixVirtualLAN = netip.MustParsePrefix("10.66.0.0/16")
@@ -101,9 +101,11 @@ func CheckSameIPv6OnLink(a, b netip.Addr) bool {
 var excludedLANAdapterTokens = []string{
 	"loopback", "v6lan", "utun", "clash", "mihomo", "sing", "v2ray", "nekobox",
 	"wireguard", "tailscale", "zerotier", "openvpn", "uu", "leigod", "xunyou",
-	"wintun", "teredo", "isatap", "hyper-v", "vethernet", "wsl", "vmware", "vmnet",
-	"virtualbox", "vboxnet", "host-only", "tap-win", "sectap", "km-test", "npcap",
-	"virtual", "docker", "bridge", "awdl", "llw", "anpi",
+	"wintun", "teredo", "isatap", "wsl", "default switch", "默认开关", "dockernat",
+	"hyper-v virtual ethernet", "hyper-v 虚拟以太网", "hyper-v virtual switch",
+	"vethernet", "vmware virtual ethernet", "vmware network adapter", "vmnet",
+	"virtualbox host-only", "vboxnet", "host-only", "tap-win", "sectap",
+	"km-test", "npcap", "vpn", "docker", "bridge", "awdl", "llw", "anpi",
 }
 
 // IsExcludedVirtualAdapter reports whether a network adapter name belongs to a virtual/proxy/tunnel NIC.

@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/sha256"
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -40,7 +41,8 @@ type GameProfile struct {
 	VersionHint        string             `json:"version_hint"`
 	DiscoveryPorts     []PortRange        `json:"discovery_ports"`
 	BroadcastAllPorts  bool               `json:"broadcast_all_ports,omitempty"` // Generic mode: relay all non-OS-noise UDP broadcasts
-	AllowMulticast     bool               `json:"allow_multicast,omitempty"`     // Forward whitelisted LAN discovery multicast (e.g. MC 224.0.2.60:4445)
+	AllowMulticast     bool               `json:"allow_multicast,omitempty"`     // Forward whitelisted LAN discovery multicast (e.g. MC 224.0.2.60:4445, LocalSend 224.0.0.167:53317)
+	MulticastEndpoints []string           `json:"multicast_endpoints,omitempty"` // Explicit "ip:port" multicast groups allowed when AllowMulticast=true
 	VirtualMTU         int                `json:"virtual_mtu,omitempty"`         // Preferred WinTun MTU (0 defaults to 1500)
 	BroadcastDirection BroadcastDirection `json:"broadcast_direction"`
 	MinSubnetPrefix    int                `json:"min_subnet_prefix"` // e.g. 16 for CS 1.6 sv_lan 1
@@ -77,6 +79,39 @@ func (g GameProfile) MatchesDiscoveryPort(port uint16) bool {
 	return false
 }
 
+// MatchesMulticast reports whether dst/port matches a whitelisted discovery multicast endpoint.
+func (g GameProfile) MatchesMulticast(dst [4]byte, port uint16) bool {
+	if !g.AllowMulticast || port == 0 {
+		return false
+	}
+	if len(g.MulticastEndpoints) > 0 {
+		for _, ep := range g.MulticastEndpoints {
+			ap, err := netip.ParseAddrPort(strings.TrimSpace(ep))
+			if err != nil || !ap.Addr().Is4() {
+				continue
+			}
+			if ap.Port() == port && ap.Addr().As4() == dst {
+				return true
+			}
+		}
+		return false
+	}
+	// Legacy profiles with AllowMulticast=true and no explicit endpoints default to Minecraft Java 224.0.2.60:4445.
+	return port == 4445 && dst == [4]byte{224, 0, 2, 60}
+}
+
+// NormalizeTransportProto canonicalizes overlay transport protocol selection ("auto" | "udp" | "tcp").
+func NormalizeTransportProto(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "udp":
+		return "udp"
+	case "tcp":
+		return "tcp"
+	default:
+		return "auto"
+	}
+}
+
 // V6AddressInfo describes a local global IPv6 address discovered on an active physical interface.
 type V6AddressInfo struct {
 	InterfaceAlias string     `json:"interface_alias"`
@@ -100,11 +135,12 @@ type AdapterMetricInfo struct {
 
 // ConflictReport captures TUN proxy / DNS / multi-NIC conflicts (such as FlClash TUN metric 0).
 type ConflictReport struct {
-	HasTunConflict  bool                `json:"has_tun_conflict"`
-	ProxyName       string              `json:"proxy_name,omitempty"`
-	StripsAAAA      bool                `json:"strips_aaaa"`
-	Adapters        []AdapterMetricInfo `json:"adapters"`
-	Recommendations []string            `json:"recommendations"`
+	HasTunConflict     bool                `json:"has_tun_conflict"`
+	HasIPv6TunConflict bool                `json:"has_ipv6_tun_conflict,omitempty"`
+	ProxyName          string              `json:"proxy_name,omitempty"`
+	StripsAAAA         bool                `json:"strips_aaaa"`
+	Adapters           []AdapterMetricInfo `json:"adapters"`
+	Recommendations    []string            `json:"recommendations"`
 }
 
 // SelfProbeReport captures complete local IPv6 & LAN readiness before joining or hosting a room.
@@ -147,8 +183,9 @@ type PeerDescriptor struct {
 	Port        uint16     `json:"p"`
 	LANAddrs    []string   `json:"lan,omitempty"` // Optional same-LAN IPv4 "ip:port" endpoints for <1ms local direct & single-egress anchor
 	VirtualIP   netip.Addr `json:"vip"`
-	InboundOpen bool       `json:"in"`
-	RoomID      string     `json:"room,omitempty"`
+	InboundOpen    bool       `json:"in"`
+	TransportProto string     `json:"tp,omitempty"` // "auto" | "udp" | "tcp"
+	RoomID         string     `json:"room,omitempty"`
 	Role        string     `json:"role,omitempty"` // "host" | "peer"
 	GameID      string     `json:"game,omitempty"`
 }
@@ -223,6 +260,7 @@ type RoomConfig struct {
 	ListenPort         uint16       `json:"listen_port"`
 	ActiveGameID       string       `json:"active_game_id"`
 	BridgeMode         string       `json:"bridge_mode"`                    // "auto" | "metric" | "sendto_redirect"
+	TransportProto     string       `json:"transport_proto,omitempty"`      // "auto" | "udp" | "tcp"
 	MTUMode            string       `json:"mtu_mode,omitempty"`             // "auto" | "1500" | "1170"
 	DryRun             bool         `json:"dry_run"`
 	AllowRelay         *bool        `json:"allow_relay,omitempty"`          // default true
@@ -233,10 +271,11 @@ type RoomConfig struct {
 
 // ResolvedRoutingConfig holds concrete effective mesh routing parameters.
 type ResolvedRoutingConfig struct {
-	AllowRelay         bool `json:"allow_relay"`
-	AutoBypassDegraded bool `json:"auto_bypass_degraded"`
-	MaxRelayHops       int  `json:"max_relay_hops"`
-	RelayRateLimitKbps int  `json:"relay_rate_limit_kbps"`
+	AllowRelay         bool   `json:"allow_relay"`
+	AutoBypassDegraded bool   `json:"auto_bypass_degraded"`
+	MaxRelayHops       int    `json:"max_relay_hops"`
+	RelayRateLimitKbps int    `json:"relay_rate_limit_kbps"`
+	TransportProto     string `json:"transport_proto,omitempty"`
 }
 
 // ResolveRoutingConfig fills safe defaults for decentralized mesh routing parameters.
@@ -268,6 +307,7 @@ func ResolveRoutingConfig(cfg RoomConfig) ResolvedRoutingConfig {
 		AutoBypassDegraded: bypass,
 		MaxRelayHops:       hops,
 		RelayRateLimitKbps: rate,
+		TransportProto:     NormalizeTransportProto(cfg.TransportProto),
 	}
 }
 

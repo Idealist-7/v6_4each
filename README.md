@@ -7,10 +7,8 @@ V6_4Each 是一个基于 Go 的纯 IPv6 异地局域网联机工具：无需服�
 > 没有公网 IPv4、没有服务器、不想开会员 —— 只要双方有 IPv6，就能让只会「局域网广播」的老游戏以为彼此坐在同一个机房里。
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows11&logoColor=white)](#platform-status)
-[![macOS / Linux](https://img.shields.io/badge/macOS%20%7C%20Linux-planned-lightgrey?logo=apple)](#platform-status)
+[![macOS](https://img.shields.io/badge/macOS-12%2B%20utun-000000?logo=apple&logoColor=white)](#platform-status)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![WinTun](https://img.shields.io/badge/WinTun-0.14.1%20bundled-8B1A1A)](#license)
 
 ---
 
@@ -25,11 +23,11 @@ The usual workarounds are a hosted VPN (Radmin / Hamachi / ZeroTier / Tailscale)
 ```mermaid
 flowchart LR
   subgraph PC-A["Host PC · 10.66.0.1"]
-    G1["War3 / CS 1.6 / RoN"] --> T1["WinTun v6lan (MTU 1500)"]
+    G1["War3 / CS 1.6 / RoN"] --> T1["utun (MTU 1500)"]
     T1 --> E1["v6lan engine<br/>MSS clamp · broadcast bridge"]
   end
   subgraph PC-B["Peer PC · 10.66.0.2"]
-    G2["Game client"] --> T2["WinTun v6lan"]
+    G2["Game client"] --> T2["utun"]
     E2["v6lan engine"] --> T2
   end
   E1 -- "X25519 · AES-256-GCM<br/>public IPv6 UDP · hole-punched" --> E2
@@ -39,58 +37,54 @@ flowchart LR
 
 - **Pure IPv6 peer-to-peer** — no signaling server, no relay VPS, no account. Peers are exchanged with a compact `v6e://` join code (zlib + base64url JSON of your public key, IPv6 address, port and virtual IP).
 - **SPI hole punching** — stepped fast punch (`150 ms → 450 ms → 5 s`) with a 120 s circuit breaker. Falls back to relaying through an open-inbound room member (`RouteRelayed`) when both ends are behind symmetric NAT, and transparently upgrades back to direct once the direct path comes up (make-before-break).
+- **Overlay transport** — auto, or forced UDP, or forced TCP (`-proto auto|udp|tcp`).
 - **Encrypted by default** — X25519 ECDH → directional AES-256-GCM, 64-packet sliding-window replay protection, and a 24-byte randomised header with no magic bytes so the tunnel does not advertise itself on the wire.
-- **Real virtual NIC** — WinTun L3 adapter with IPv4/UDP checksum rewrite, directed-broadcast handling, and Minecraft Java `224.0.2.60:4445` multicast discovery forwarding.
+- **Real virtual NIC** — a kernel utun with IPv4/UDP checksum rewrite, directed-broadcast handling, and Minecraft Java `224.0.2.60:4445` multicast discovery forwarding.
 - **Game-aware profiles** — declarative rules per title (discovery ports, MTU, broadcast direction, subnet mask), plus a generic mode that forwards all non-noise UDP broadcasts and lets you add custom ports.
 - **Zero-tuning MTU strategy** — adapter stays at a game-friendly `1500`, the tunnel splits payloads at `1170 B` (safe inside the IPv6 `1280` minimum PMTU), and TCP `MSS` is clamped to `1116` on SYN so TCP games never double-fragment.
 - **Mesh with PEX** — add everyone on the host; peers discover each other automatically. Includes VIP conflict detection, host-driven auto IP reassignment, an N×N connectivity matrix, and in-tunnel ICMP echo path tests.
-- **Web UI, no install** — a local-only web console at `http://127.0.0.1:17640` (opened as an app window) with live telemetry, preflight diagnostics, a built-in IPv6 TCP/UDP test server, and log/packet taps.
+- **Native window** — the same local console at `http://127.0.0.1:17640`, shown in a system WKWebView. Dark and light mode switch the page and the window title bar together.
 - **Survives network changes** — polling watcher detects IPv6 prefix drift (hotspot / redial) and rebinds the transport without dropping the room.
 
 ## Platform status
 
 | Platform | Status | Artifact |
 |---|---|---|
-| **Windows 10/11 x64** | ✅ Working (WinTun adapter) | `v6lan-<ver>-win64.zip` — `v6lan.exe` + official `wintun.dll`（运行需管理员权限） |
-| **macOS** | 🗓 Planned (`utun` backend) — work happens on the `macos-dev` branch | — |
-| **Linux** | 🗓 Planned (TUN backend) | — |
+| **macOS 12+** | ✅ utun + native WKWebView window | `dist/v6_4Each.app` and a `v6lan` command |
 
-The transport, crypto, signalling, mesh and UI packages are plain Go with no OS-specific imports; the virtual-NIC and interface-enumeration layers are Windows-only today. macOS / Linux ports implement `core.VirtualNIC` and `core.AddressProbe` (see [`internal/core/interfaces.go`](internal/core/interfaces.go)) on their own `-dev` branch; open an issue first if you want to take one on.
+This tree is the macOS line. The virtual NIC is a kernel **utun**. Creating it needs root; `-dry-run` uses an in-memory NIC and does not. The probe ignores this process's own `10.66.0.0/16` utun, so the room NIC is not reported as a third-party proxy.
 
 ## Requirements
 
 | | |
 |---|---|
-| OS | Windows 10 / 11 **x64** (WinTun driver) |
-| Admin | **Required** to create the virtual adapter (not for `-dry-run`) |
+| OS | macOS 12 or newer |
+| Admin | **Required once** to create utun (not for `-dry-run`). The first time the `.app` opens, macOS asks for an administrator password and remembers it. Later opens do not ask |
 | Network | Global unicast IPv6 on **both** ends (check with `v6lan probe`) |
-| Runtime | `wintun.dll` — bundled at `drivers/wintun.dll`; the release zip puts it in `drivers\`, and `v6lan.exe` looks there (or next to itself) |
-| Build | Go 1.26+, Git |
+| Build | Go 1.26+, Git, and the Xcode command-line tools (the window links system WebKit) |
 
 ## Quick start
 
 ### 1. Build
 
-```powershell
+```bash
 git clone https://github.com/Idealist-7/v6_4each.git
-cd v6_4Each
-go build -o v6lan.exe ./cmd/v6lan          # drivers\wintun.dll is already in the repo
+cd v6_4each
+./scripts/build-macos-app.sh
 ```
 
-Or grab `v6lan-<ver>-win64.zip` from **Releases** — prebuilt `v6lan.exe` + `wintun.dll`.
+That writes `dist/v6_4Each.app` and a `./v6lan` binary. The window is system WebKit and loads the console this process serves on `127.0.0.1`.
 
-### 2. Run it（需要管理员）
+### 2. Run it
 
 > [!IMPORTANT]
-> **必须以管理员身份运行**：右键 `v6lan.exe` → **以管理员身份运行**，或在管理员终端里执行下面的命令。创建 WinTun 虚拟网卡需要管理员权限，否则会报「创建 WinTun 虚拟网卡被拒绝」。
+> Creating the utun needs root. The first time you open `dist/v6_4Each.app`, macOS asks for an administrator password and saves that permission for this app. Opening it again does not ask. `sudo ./v6lan` still works.
 
-```powershell
-.\v6lan.exe
+```bash
+open dist/v6_4Each.app
 ```
 
-启动后控制台地址：`http://127.0.0.1:17640`。
-
-没有管理员权限，或只想先测连通性？运行 `.\v6lan.exe ui -dry-run`：界面、信令和连通性测试全部用内存虚拟网卡跑，不需要管理员，也不会创建真实网卡（**正式进游戏联机必须关闭此模式**）。
+The console is `http://127.0.0.1:17640`. To look around without creating a utun, run `./v6lan ui -dry-run`. State is `~/Library/Application Support/v6_4Each/v6lan_state.json`. Switching dark and light mode updates the page and the title bar together.
 
 ### 3. Host & join
 
@@ -115,12 +109,12 @@ v6lan [ui|probe|host|join|test-server|test-peer]
 | `test-server` | Standalone IPv6 TCP+UDP echo server for checking inbound reachability. `-port` `-vip` `-loopback` |
 | `test-peer` | Probe a `test-server` endpoint. `-target [2408:…]:38800` `-count 6` |
 
-Node identity (X25519 key, port, cached peers) is persisted at `%AppData%\v6_4Each\v6lan_state.json` — never ship that file to anyone; use **Reset keys** in the UI to regenerate.
+Node identity (X25519 key, port, cached peers) is persisted at `~/Library/Application Support/v6_4Each/v6lan_state.json` — never ship that file to anyone; use **Reset keys** in the UI to regenerate.
 
 ## How it works
 
 ```
-Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
+Game ──IPv4──▶ utun (10.66.0.0/16, MTU 1500)
                    │
                    ├─ 255.255.255.255 / 224.0.2.60 ──▶ BroadcastBridge (metric | sendto_redirect) ──▶ all peers
                    └─ unicast 10.66.x.y ──▶ MSS clamp (SYN) ──▶ chunk ≤1170B ──▶ AES-256-GCM ──▶ public IPv6 UDP
@@ -131,7 +125,7 @@ Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
 | `cmd/v6lan` | Entry point, subcommands, default state path |
 | `internal/core` | Interfaces, room state machine, game switching, mesh/VIP logic, MSS clamping |
 | `internal/transport` | IPv6 UDP transport, AEAD sessions, hole punching, relay fallback, PEX, matrix, fragmentation |
-| `internal/vnic` | WinTun adapter, mock NIC, packet rewriting, broadcast bridges |
+| `internal/vnic` | utun adapter, mock NIC, packet rewriting, broadcast bridges |
 | `internal/probe` | IPv6 enumeration, STUN port-preservation, proxy/TUN conflict detection |
 | `internal/signal` | `v6e://` join-code codec |
 | `internal/games` | Embedded game profiles (`profiles.json`) |
@@ -140,7 +134,7 @@ Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
 | `internal/obs` | slog hub, flight recorder, rotating JSONL, packet tap |
 | `internal/icmpx` | ICMPv4 echo over the virtual network |
 | `internal/firewall`, `internal/watcher`, `internal/relay` | Firewall stub, IPv6 change watcher, placeholder user-space relay |
-| `hook/sendto_redirect` | Optional 32-bit IAT hook DLL source for games behind a proxy TUN |
+| `packaging/macos`, `scripts/build-macos-app.sh` | Info.plist and the `.app` build |
 
 ## Supported games
 
@@ -154,23 +148,22 @@ Game ──IPv4──▶ WinTun "v6lan" (10.66.0.0/16, MTU 1500)
 
 ## Development
 
-```powershell
-go test -count=1 -race ./...                                        # full suite
-go test -run=^$ -bench=SendUnicast -benchtime=1s ./internal/transport
+```bash
+go test -count=1 ./...
 go vet ./...
+./scripts/build-macos-app.sh
 ```
 
-Code is plain Go with no CGO for the main binary. Everything is wired through the interfaces in `internal/core/interfaces.go`; platform-specific code lives behind `//go:build windows` tags.
+The engine is plain Go. The desktop window is a small Cocoa/WebKit bridge and is the only cgo in the binary. Room, crypto, and transport code go through `internal/core/interfaces.go`.
 
 
 
 ### Known limitations
 
-- **Windows x64 only** for the virtual NIC. The transport, signaling and mesh code are portable; macOS (`utun`) / Linux (TUN) backends are planned on separate branches.
+- **utun needs root.** `-dry-run` does not. `255.255.255.255` limited broadcast is best-effort routing into utun. The probe skips this process's own `10.66.0.0/16` utun so it is not reported as a third-party proxy.
 - **IPv6 mandatory.** If your ISP is IPv4-only you need a different tool. `v6lan probe` tells you in one command.
-- The firewall provider is a **stub** — it will not add Windows Firewall rules or set the adapter to *Private*. If inbound UDP is blocked, run as admin: `Set-NetConnectionProfile -InterfaceAlias "v6lan" -NetworkCategory Private`.
+- The firewall provider is a **stub**. macOS does not add a pf rule for the room.
 - `StartCoordinator` (host-run HTTP signaling) is not implemented; rooms bootstrap via `v6e://` codes and PEX. `internal/relay` (user-space port-forward fallback without admin) is a placeholder.
-- The `sendto_redirect` hook DLL is source-only and patches only modules loaded at process start.
 
 ## Security notes
 
@@ -184,8 +177,8 @@ MIT © 2026 Idealist-7 — see [LICENSE](LICENSE).
 
 Third-party components keep their own licences:
 
-- **WinTun** — `drivers/wintun.dll` (0.14.1, x64) is the unmodified, WireGuard-signed binary from [wintun.net](https://wintun.net/), redistributed under its *Prebuilt Binaries License*: see [`drivers/wintun-LICENSE.txt`](drivers/wintun-LICENSE.txt). Do not modify or re-sign it.
-- **Go modules** — `golang.org/x/*`, `golang.zx2c4.com/wintun`, `golang.zx2c4.com/wireguard/windows/tunnel/winipcfg` (Apache-2.0); see `go.sum`.
+- **Go modules** — `golang.org/x/*` (BSD); see `go.sum`.
+- **AppKit / WebKit** — system frameworks, used only to host the local console.
 
 ---
 
