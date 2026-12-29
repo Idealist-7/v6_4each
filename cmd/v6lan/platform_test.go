@@ -90,6 +90,11 @@ func TestPrivilegedInstallScript(t *testing.T) {
 	if !strings.Contains(script, "visudo -cf") || !strings.Contains(script, "rm -f") {
 		t.Fatal("a rejected sudoers file must be removed")
 	}
+	if _, err := os.Stat("/Applications/v6_4Each.app/Contents/Resources/AppIcon.icns"); err == nil {
+		if !strings.Contains(script, "AppIcon.icns") {
+			t.Fatal("helper install must copy the app icon so the Dock process is not blank")
+		}
+	}
 }
 
 func TestSecondLaunchSeesHeldLock(t *testing.T) {

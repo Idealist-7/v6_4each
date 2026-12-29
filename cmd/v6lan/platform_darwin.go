@@ -48,6 +48,8 @@ const fallbackInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
 	<string>app.v6each.v6lan</string>
 	<key>CFBundleExecutable</key>
 	<string>v6lan</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>LSMinimumSystemVersion</key>
@@ -298,27 +300,45 @@ func helperInfoPlist(exe string) (string, func(), error) {
 	return name, func() { _ = os.Remove(name) }, nil
 }
 
+func helperIconPath(exe string) string {
+	app := appBundlePath(exe)
+	if app == "" {
+		return ""
+	}
+	icon := filepath.Join(app, "Contents", "Resources", "AppIcon.icns")
+	if _, err := os.Stat(icon); err != nil {
+		return ""
+	}
+	return icon
+}
+
 func privilegedInstallScript(exe, plist string) string {
-	return strings.Join([]string{
+	cmds := []string{
 		"set -e",
 		"umask 022",
 		"dest=" + shellQuote(privilegedAppRoot),
 		"rm -rf \"$dest\"",
-		"mkdir -p \"$dest/Contents/MacOS\"",
+		"mkdir -p \"$dest/Contents/MacOS\" \"$dest/Contents/Resources\"",
 		"cp " + shellQuote(plist) + " \"$dest/Contents/Info.plist\"",
 		"cp " + shellQuote(exe) + " \"$dest/Contents/MacOS/v6lan\"",
+	}
+	if icon := helperIconPath(exe); icon != "" {
+		cmds = append(cmds, "cp "+shellQuote(icon)+" \"$dest/Contents/Resources/AppIcon.icns\"")
+	}
+	cmds = append(cmds,
 		"chown -R root:wheel \"$dest\"",
 		"chmod -R go-w \"$dest\"",
-		"chmod 755 \"$dest\" \"$dest/Contents\" \"$dest/Contents/MacOS\" \"$dest/Contents/MacOS/v6lan\"",
+		"chmod 755 \"$dest\" \"$dest/Contents\" \"$dest/Contents/MacOS\" \"$dest/Contents/Resources\" \"$dest/Contents/MacOS/v6lan\"",
 		"xattr -cr \"$dest\" 2>/dev/null || true",
-		"rule=" + shellQuote(sudoersDropin),
+		"rule="+shellQuote(sudoersDropin),
 		"cat > \"$rule\" << 'EOF'",
 		strings.TrimRight(sudoersRule(), "\n"),
 		"EOF",
 		"chown root:wheel \"$rule\"",
 		"chmod 440 \"$rule\"",
 		"if ! visudo -cf \"$rule\"; then rm -f \"$rule\"; exit 1; fi",
-	}, "\n")
+	)
+	return strings.Join(cmds, "\n")
 }
 
 func runAdmin(script string) error {

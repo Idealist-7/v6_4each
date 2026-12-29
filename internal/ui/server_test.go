@@ -54,6 +54,20 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	if jsRec.Code != http.StatusOK || !strings.Contains(jsRec.Body.String(), "renderGameMismatch") || !strings.Contains(jsRec.Body.String(), "restartEngineWithCurrentConfig") {
 		t.Fatalf("expected embedded app.js to include game mismatch sync and dry-run restart handlers")
 	}
+	if !strings.Contains(jsRec.Body.String(), "host.dataset.lastHtml === html") {
+		t.Fatal("filedrop list must skip identical redraws so completed transfers do not flash")
+	}
+	cssReq := httptest.NewRequest(http.MethodGet, "/assets/app.css", nil)
+	cssRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(cssRec, cssReq)
+	css := cssRec.Body.String()
+	fdItem := css[strings.Index(css, ".fd-item {"):]
+	if end := strings.Index(fdItem, "}"); end >= 0 {
+		fdItem = fdItem[:end]
+	}
+	if cssRec.Code != http.StatusOK || strings.Contains(fdItem, "paneEnter") {
+		t.Fatal("filedrop cards must not replay the enter animation on every status refresh")
+	}
 
 	reqGames := httptest.NewRequest(http.MethodGet, "/api/games", nil)
 	recGames := httptest.NewRecorder()

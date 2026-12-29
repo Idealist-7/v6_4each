@@ -1192,11 +1192,15 @@
     const host = $("fdTransferList");
     if (!host) return;
     if (transfers.length === 0) {
-      host.innerHTML = `<div class="empty-msg">暂无文件传输任务。连接队友后，在此直接选择本地大文件即可高速直传，不影响局域网联机延迟。</div>`;
+      const empty = `<div class="empty-msg">暂无文件传输任务。连接队友后，在此直接选择本地大文件即可高速直传，不影响局域网联机延迟。</div>`;
+      if (host.dataset.lastHtml !== empty) {
+        host.dataset.lastHtml = empty;
+        host.innerHTML = empty;
+      }
       return;
     }
 
-    host.innerHTML = transfers.map((tr) => {
+    const html = transfers.map((tr) => {
       const total = Math.max(1, Number(tr.total_bytes || 0));
       const done = Math.min(total, Number(tr.done_bytes || 0));
       const pct = tr.state === "completed" ? 100 : Math.min(99.9, (done / total) * 100);
@@ -1217,7 +1221,7 @@
           : "");
       const errRow = tr.error ? `<div class="fd-err">${esc(tr.error)}</div>` : "";
       return `
-        <div class="fd-item">
+        <div class="fd-item" data-fd-id="${esc(tr.id)}">
           <div class="fd-item-top">
             <div class="fd-item-title">
               <span class="fd-dir-pill ${isSend ? "send" : "recv"}">${isSend ? "发送" : "接收"}</span>
@@ -1245,6 +1249,10 @@
         </div>
       `;
     }).join("");
+
+    if (host.dataset.lastHtml === html) return;
+    host.dataset.lastHtml = html;
+    host.innerHTML = html;
 
     host.querySelectorAll("[data-fd-cancel]").forEach((btn) => {
       btn.addEventListener("click", async () => {
