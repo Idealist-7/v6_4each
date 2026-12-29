@@ -814,7 +814,7 @@ func (s *Server) hasActiveFileTransfer() bool {
 		return false
 	}
 	for _, tr := range fd.Transfers() {
-		if tr.State == "scanning" || tr.State == "offering" || tr.State == "preparing" || tr.State == "transferring" {
+		if tr.State == "scanning" || tr.State == "offering" || tr.State == "preparing" || tr.State == "transferring" || tr.State == "verifying" {
 			return true
 		}
 	}

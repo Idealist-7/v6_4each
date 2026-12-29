@@ -281,6 +281,9 @@ func TestManagerMultiTCPDedupAndCompression(t *testing.T) {
 	if !strings.HasPrefix(doneA1.ActiveEngine, "multi_tcp") {
 		t.Fatalf("expected multi_tcp engine, got %q", doneA1.ActiveEngine)
 	}
+	if !doneA1.Verified || !doneB1.Verified || doneA1.FileSHA256 == "" || doneA1.FileSHA256 != doneB1.FileSHA256 {
+		t.Fatalf("expected end-to-end whole-file SHA-256 verification on both sides, A=%+v B=%+v", doneA1, doneB1)
+	}
 	if doneA1.CompressSavedBytes <= 200*1024 {
 		t.Fatalf("expected smart compression to save >200 KiB on text half, got %d", doneA1.CompressSavedBytes)
 	}
@@ -554,5 +557,83 @@ func TestManagerRequireConfirmAcceptAndReject(t *testing.T) {
 	}
 	if cleared := mgrA.ClearHistory(); cleared != 2 {
 		t.Fatalf("expected ClearHistory on mgrA to remove 2 records, got %d", cleared)
+	}
+}
+
+func TestManagerAdaptiveSixStreamsOnHighRTTAndWholeFileCorruptionBlocked(t *testing.T) {
+	hub, err := obs.NewHub(obs.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+
+	cA, cB := newMockCarrierPair(314)
+	// Simulate 72ms cross-province RTT -> default 4 streams must adaptively scale up to 6 streams (safe cap 6).
+	cA.snap.RTTMs = 72
+	cB.snap.RTTMs = 72
+
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	testCDC := CDCConfig{MinSize: 16 * 1024, AvgSize: 32 * 1024, MaxSize: 64 * 1024}
+	cfgA := DefaultConfig(t.TempDir())
+	cfgA.RequireConfirm = false
+	cfgB := DefaultConfig(dstDir)
+	cfgB.RequireConfirm = false
+	mgrA := NewManagerWithCDC(hub, cA, cfgA, testCDC)
+	mgrB := NewManagerWithCDC(hub, cB, cfgB, testCDC)
+
+	payload := makeMixedPayload(768*1024, 31415)
+	srcPath := filepath.Join(srcDir, "high_rtt_pipeline.bin")
+	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := mgrA.SendFile(context.Background(), "peer-b", srcPath, SendOptions{Mode: ModeAuto})
+	if err != nil {
+		t.Fatalf("SendFile high-RTT failed: %v", err)
+	}
+	doneA := waitTransferDone(t, mgrA, tr.ID, 10*time.Second)
+	doneB := waitTransferDone(t, mgrB, tr.ID, 10*time.Second)
+
+	if doneA.Streams != 6 || doneA.ActiveEngine != "multi_tcp (6x)" {
+		t.Fatalf("expected adaptive 6-stream multi_tcp on 72ms RTT, got streams=%d engine=%q", doneA.Streams, doneA.ActiveEngine)
+	}
+	if !doneA.Verified || !doneB.Verified {
+		t.Fatalf("expected Verified=true on both sides, A=%v B=%v", doneA.Verified, doneB.Verified)
+	}
+	got, err := os.ReadFile(doneB.FilePath)
+	if err != nil || sha256.Sum256(got) != sha256.Sum256(payload) {
+		t.Fatalf("received file content mismatch (err=%v)", err)
+	}
+
+	// Verify Tier-2 whole-file disk verification catches silent corruption before rename and deletes corrupt .v6part.
+	corruptPart := filepath.Join(dstDir, "corrupt_check.bin.v6part")
+	corruptFinal := filepath.Join(dstDir, "corrupt_check.bin")
+	if err := os.WriteFile(corruptPart, []byte("corrupted-disk-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badTr := &activeTransfer{
+		snap: TransferSnapshot{
+			ID:         "corrupt-id",
+			Direction:  "recv",
+			PeerID:     "peer-a",
+			FileName:   "corrupt_check.bin",
+			TotalBytes: int64(len("corrupted-disk-bytes")),
+			FileSHA256: "0000000000000000000000000000000000000000000000000000000000000000",
+			State:      "transferring",
+		},
+		partPath:      corruptPart,
+		finalPath:     corruptFinal,
+		doneConfirmCh: make(chan struct{}, 2),
+	}
+	mgrB.finalizeReceive(badTr)
+	if badTr.snap.State != "failed" || badTr.snap.Verified {
+		t.Fatalf("expected corrupt file to fail verification, got state=%q verified=%v", badTr.snap.State, badTr.snap.Verified)
+	}
+	if _, err := os.Stat(corruptFinal); !os.IsNotExist(err) {
+		t.Fatalf("corrupt file must NEVER be renamed to final path")
+	}
+	if _, err := os.Stat(corruptPart); !os.IsNotExist(err) {
+		t.Fatalf("corrupt .v6part must be deleted after verification failure")
 	}
 }

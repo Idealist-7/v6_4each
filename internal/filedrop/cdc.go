@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"sync"
 )
 
 const (
@@ -21,6 +20,7 @@ const (
 	// Compression codecs on the wire.
 	CodecNone  uint8 = 0
 	CodecFlate uint8 = 1
+	CodecLZ4   uint8 = 2
 
 	// Shannon entropy threshold (bits/byte, max 8.0). Payloads above 7.45 are already compressed/encrypted.
 	entropySkipThreshold = 7.45
@@ -125,12 +125,20 @@ func cutFastCDC(buf []byte, minSz, avgSz, maxSz int, maskS, maskL uint64) int {
 
 // ChunkReader scans r sequentially with normalized FastCDC and produces content-addressed ChunkMeta entries.
 func ChunkReader(r io.Reader, cfg CDCConfig) ([]ChunkMeta, int64, error) {
+	chunks, total, _, err := ChunkReaderWithHash(r, cfg)
+	return chunks, total, err
+}
+
+// ChunkReaderWithHash scans r sequentially with normalized FastCDC while simultaneously computing
+// the whole-file SHA-256 digest in the exact same single pass over disk.
+func ChunkReaderWithHash(r io.Reader, cfg CDCConfig) ([]ChunkMeta, int64, [32]byte, error) {
 	minSz, avgSz, maxSz, maskS, maskL := cfg.normalized()
 	buf := make([]byte, maxSz*2)
 	filled := 0
 	var offset int64
 	var idx uint32
 	var out []ChunkMeta
+	fileHasher := sha256.New()
 
 	for {
 		// Top up buffer so we always have at least maxSz bytes available unless EOF.
@@ -143,14 +151,16 @@ func ChunkReader(r io.Reader, cfg CDCConfig) ([]ChunkMeta, int64, error) {
 				if errors.Is(err, io.EOF) {
 					break
 				}
-				return nil, offset, err
+				return nil, offset, [32]byte{}, err
 			}
 		}
 		if filled == 0 {
 			break
 		}
 		cut := cutFastCDC(buf[:filled], minSz, avgSz, maxSz, maskS, maskL)
-		hash := sha256.Sum256(buf[:cut])
+		slice := buf[:cut]
+		_, _ = fileHasher.Write(slice)
+		hash := sha256.Sum256(slice)
 		out = append(out, ChunkMeta{
 			Index:  idx,
 			Offset: offset,
@@ -164,7 +174,9 @@ func ChunkReader(r io.Reader, cfg CDCConfig) ([]ChunkMeta, int64, error) {
 		}
 		filled -= cut
 	}
-	return out, offset, nil
+	var fileSum [32]byte
+	copy(fileSum[:], fileHasher.Sum(nil))
+	return out, offset, fileSum, nil
 }
 
 // ShannonEntropy computes 8-bit Shannon entropy (0.0..8.0 bits/byte) by sampling up to 4 KiB
@@ -205,15 +217,9 @@ func ShannonEntropy(data []byte) float64 {
 	return ent
 }
 
-var flateWriterPool = sync.Pool{
-	New: func() any {
-		w, _ := flate.NewWriter(io.Discard, flate.BestSpeed)
-		return w
-	},
-}
-
-// CompressSmart performs fast entropy-gated compression. Already compressed or encrypted chunks
-// bypass compression in microseconds, and compressed output is adopted only when it saves >= 8%.
+// CompressSmart performs fast entropy-gated LZ4 block compression (400-900 MB/s per core).
+// Already compressed or encrypted chunks bypass compression in microseconds, and compressed
+// output is adopted only when it saves >= 8%.
 func CompressSmart(raw []byte, enabled bool) ([]byte, uint8) {
 	if !enabled || len(raw) < 512 {
 		return raw, CodecNone
@@ -222,24 +228,13 @@ func CompressSmart(raw []byte, enabled bool) ([]byte, uint8) {
 		return raw, CodecNone
 	}
 
-	var buf bytes.Buffer
-	buf.Grow(len(raw) / 2)
-	fw := flateWriterPool.Get().(*flate.Writer)
-	fw.Reset(&buf)
-	_, err1 := fw.Write(raw)
-	err2 := fw.Close()
-	flateWriterPool.Put(fw)
-	if err1 != nil || err2 != nil {
-		return raw, CodecNone
+	if comp := LZ4CompressBlock(raw); len(comp) > 0 && len(comp) < (len(raw)*92)/100 {
+		return comp, CodecLZ4
 	}
-	comp := buf.Bytes()
-	if len(comp) == 0 || len(comp) >= (len(raw)*92)/100 {
-		return raw, CodecNone
-	}
-	return comp, CodecFlate
+	return raw, CodecNone
 }
 
-// DecompressSmart reverses CompressSmart with a strict output cap to guard against zip bombs.
+// DecompressSmart reverses CompressSmart (supporting both LZ4 and legacy Flate) with a strict output cap.
 func DecompressSmart(payload []byte, codec uint8, maxOut int) ([]byte, error) {
 	switch codec {
 	case CodecNone:
@@ -247,6 +242,8 @@ func DecompressSmart(payload []byte, codec uint8, maxOut int) ([]byte, error) {
 			return nil, fmt.Errorf("raw chunk size %d exceeds max %d", len(payload), maxOut)
 		}
 		return payload, nil
+	case CodecLZ4:
+		return LZ4DecompressBlock(payload, maxOut)
 	case CodecFlate:
 		fr := flate.NewReader(bytes.NewReader(payload))
 		defer fr.Close()

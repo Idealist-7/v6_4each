@@ -68,11 +68,11 @@ func TestEntropyAwareCompressionSkipsHighEntropyAndCompressesText(t *testing.T) 
 		t.Fatalf("expected random payload skipped (CodecNone), got codec=%d len=%d", codecRnd, len(outRnd))
 	}
 
-	// 2. Structured low-entropy payload (simulates game maps / JSON / source / saves) must compress strongly.
+	// 2. Structured low-entropy payload (simulates game maps / JSON / source / saves) must compress strongly via LZ4.
 	txt := bytes.Repeat([]byte(`{"map":"war3_dota_6.83d","unit":"hero_01","hp":1200,"mana":650,"pos":[128,256]}`), 800)
 	outTxt, codecTxt := CompressSmart(txt, true)
-	if codecTxt != CodecFlate || len(outTxt) >= len(txt)/5 {
-		t.Fatalf("expected strong flate compression on structured data, codec=%d raw=%d comp=%d", codecTxt, len(txt), len(outTxt))
+	if codecTxt != CodecLZ4 || len(outTxt) >= len(txt)/5 {
+		t.Fatalf("expected strong LZ4 compression on structured data, codec=%d raw=%d comp=%d", codecTxt, len(txt), len(outTxt))
 	}
 	restored, err := DecompressSmart(outTxt, codecTxt, len(txt))
 	if err != nil || !bytes.Equal(restored, txt) {

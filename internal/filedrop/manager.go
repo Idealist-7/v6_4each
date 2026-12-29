@@ -25,10 +25,12 @@ import (
 )
 
 const (
-	manifestBatchSize = 48
-	tcpFrameSliceSize = 64 * 1024
-	defaultStreams    = 4
-	maxStreams        = 8
+	manifestBatchSize      = 48
+	tcpFrameSliceSize      = 256 * 1024 // 256 KiB frames: 4x fewer AES-GCM seals & kernel syscalls
+	tcpPipelineDepth       = 3          // Up to 3 chunks in-flight per TCP stream (eliminates RTT stop-and-wait bubbles)
+	defaultStreams         = 4
+	adaptiveHighRTTStreams = 6 // Auto-scale 4 -> 6 streams on high-RTT (>=55ms) cross-province links
+	maxStreams             = 6
 )
 
 // Config holds user-configurable Track-B FileDrop settings.
@@ -87,7 +89,9 @@ type TransferSnapshot struct {
 	GameGuardThrottled bool          `json:"game_guard_throttled"`
 	EnableDedup        bool          `json:"enable_dedup"`
 	EnableCompress     bool          `json:"enable_compress"`
-	State              string        `json:"state"` // "scanning" | "offering" | "waiting_accept" | "pending_accept" | "preparing" | "transferring" | "completed" | "rejected" | "failed" | "canceled"
+	FileSHA256         string        `json:"file_sha256,omitempty"`
+	Verified           bool          `json:"verified"`
+	State              string        `json:"state"` // "scanning" | "offering" | "waiting_accept" | "pending_accept" | "preparing" | "transferring" | "verifying" | "completed" | "rejected" | "failed" | "canceled"
 	Error              string        `json:"error,omitempty"`
 	StartedAt          time.Time     `json:"started_at"`
 	FinishedAt         time.Time     `json:"finished_at,omitempty"`
@@ -99,6 +103,8 @@ type ctrlEnvelope struct {
 	FileName       string        `json:"fn,omitempty"`
 	TotalBytes     int64         `json:"sz,omitempty"`
 	TotalChunks    int           `json:"tc,omitempty"`
+	FileSHA256     string        `json:"fsha,omitempty"`
+	Verified       bool          `json:"vf,omitempty"`
 	Mode           TransportMode `json:"m,omitempty"`
 	Streams        int           `json:"st,omitempty"`
 	EnableDedup    bool          `json:"dd,omitempty"`
@@ -128,9 +134,11 @@ type activeTransfer struct {
 	acceptAckCh        chan struct{}
 	batchAckCh         chan int
 	doneAckCh          chan ctrlEnvelope
+	doneConfirmCh      chan struct{}
 	udpAckCh           chan bbrAckPacket
 	udpAssemblers      map[uint32]*udpChunkAssembler
 	writtenChunks      map[uint32]bool
+	finalized          bool
 	doneBytesAtomic    atomic.Int64
 	wireBytesAtomic    atomic.Int64
 	compSavedAtomic    atomic.Int64
@@ -547,7 +555,7 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 		m.notify()
 	}
 
-	// 1. Scan source file with normalized FastCDC.
+	// 1. Scan source file with normalized FastCDC and single-pass whole-file SHA-256.
 	f, err := os.Open(tr.srcPath)
 	if err != nil {
 		fail(err)
@@ -555,14 +563,16 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 	}
 	defer f.Close()
 
-	chunks, totalSize, err := ChunkReader(f, m.cdcCfg)
+	chunks, totalSize, fileSum, err := ChunkReaderWithHash(f, m.cdcCfg)
 	if err != nil {
 		fail(fmt.Errorf("FastCDC scan failed: %w", err))
 		return
 	}
+	fileSHA := hex.EncodeToString(fileSum[:])
 	tr.mu.Lock()
 	tr.chunks = chunks
 	tr.snap.TotalBytes = totalSize
+	tr.snap.FileSHA256 = fileSHA
 	tr.snap.State = "offering"
 	peerID := tr.snap.PeerID
 	mode := tr.snap.TransportMode
@@ -583,6 +593,7 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 		FileName:       fileName,
 		TotalBytes:     totalSize,
 		TotalChunks:    len(chunks),
+		FileSHA256:     fileSHA,
 		Mode:           mode,
 		Streams:        streams,
 		EnableDedup:    enableDedup,
@@ -659,19 +670,41 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 	tr.dedupBytesAtomic.Store(acc.DedupBytes)
 	tr.doneBytesAtomic.Store(acc.DedupBytes)
 
-	// Fast path: 100% deduplicated locally!
+	// Fast path: 100% deduplicated locally! Wait for receiver's whole-file SHA-256 verification.
 	if len(missing) == 0 {
 		tr.mu.Lock()
 		tr.snap.ActiveEngine = "instant_dedup"
-		tr.snap.State = "completed"
-		tr.snap.FinishedAt = time.Now()
+		tr.snap.State = "verifying"
 		tr.mu.Unlock()
-		m.log.Info("filedrop instant local dedup completion", "id", tid, "file", fileName, "dedup_bytes", acc.DedupBytes)
+		m.notify()
+
+		select {
+		case doneMsg := <-tr.doneAckCh:
+			_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "done_ack", TransferID: tid})
+			if doneMsg.Error != "" {
+				fail(errors.New(doneMsg.Error))
+				return
+			}
+			tr.mu.Lock()
+			tr.snap.Verified = doneMsg.Verified || doneMsg.FileSHA256 == fileSHA
+			tr.snap.State = "completed"
+			tr.snap.FinishedAt = time.Now()
+			tr.mu.Unlock()
+		case <-time.After(90 * time.Second):
+			tr.mu.Lock()
+			tr.snap.State = "completed"
+			tr.snap.FinishedAt = time.Now()
+			tr.mu.Unlock()
+		case <-ctx.Done():
+			fail(ctx.Err())
+			return
+		}
+		m.log.Info("filedrop instant local dedup completion", "id", tid, "file", fileName, "dedup_bytes", acc.DedupBytes, "verified", tr.snap.Verified)
 		m.notify()
 		return
 	}
 
-	// 4. Select & establish parallel data plane (4-Stream Multi-TCP vs User-Space BBR-UDP+FEC).
+	// 4. Select & establish parallel data plane (4-6 Stream Pipelined Multi-TCP primary; BBR-UDP+FEC fallback only).
 	var bulkStreams []BulkStream
 	useTCP := mode == ModeMultiTCP || mode == ModeAuto
 	if useTCP {
@@ -681,6 +714,15 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 		if dErr == nil && firstStream != nil {
 			bulkStreams = append(bulkStreams, firstStream)
 			wantStreams := streams
+			// On high-RTT cross-province links (>=55ms), safely scale default 4 streams up to 6 streams (capped at 6).
+			if wantStreams == defaultStreams {
+				if ps, ok := m.carrier.PeerSnapshot(peerID); ok && ps.RTTMs >= 55.0 {
+					wantStreams = adaptiveHighRTTStreams
+				}
+			}
+			if wantStreams > maxStreams {
+				wantStreams = maxStreams
+			}
 			if wantStreams > len(missing) {
 				wantStreams = len(missing)
 			}
@@ -740,30 +782,62 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 		return
 	}
 
-	// 5. Wait briefly for receiver final verification ack.
+	// 5. Wait for receiver's whole-file on-disk SHA-256 verification confirmation.
+	tr.mu.Lock()
+	if tr.snap.State == "transferring" {
+		tr.snap.State = "verifying"
+	}
+	tr.mu.Unlock()
+	m.notify()
+
+	verified := false
 	select {
 	case doneMsg := <-tr.doneAckCh:
+		_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "done_ack", TransferID: tid})
 		if doneMsg.Error != "" {
 			fail(errors.New(doneMsg.Error))
 			return
 		}
-	case <-time.After(10 * time.Second):
+		if doneMsg.FileSHA256 != "" && doneMsg.FileSHA256 != fileSHA {
+			fail(fmt.Errorf("对端整文件 SHA-256 校验不一致（本端=%s 对端=%s）", fileSHA[:12], doneMsg.FileSHA256[:12]))
+			return
+		}
+		verified = doneMsg.Verified || doneMsg.FileSHA256 == fileSHA
+	case <-time.After(90 * time.Second):
+		fail(errors.New("等待对端整文件 SHA-256 校验确认超时"))
+		return
 	case <-ctx.Done():
 		fail(ctx.Err())
 		return
 	}
 
 	tr.mu.Lock()
+	tr.snap.Verified = verified
 	tr.snap.State = "completed"
 	tr.snap.FinishedAt = time.Now()
 	tr.mu.Unlock()
 	m.log.Info("filedrop send completed",
-		"id", tid, "file", fileName, "engine", tr.snap.ActiveEngine,
+		"id", tid, "file", fileName, "engine", tr.snap.ActiveEngine, "verified", verified,
 		"total", totalSize, "wire", tr.wireBytesAtomic.Load(),
 		"dedup", tr.dedupBytesAtomic.Load(), "comp_saved", tr.compSavedAtomic.Load())
 	m.notify()
 }
 
+type preparedChunk struct {
+	idx     uint32
+	origLen uint32
+	codec   uint8
+	payload []byte
+}
+
+type inflightChunk struct {
+	idx     uint32
+	origLen uint32
+}
+
+// sendChunksMultiTCP pipelines disk read-ahead, LZ4 compression, 256 KiB framed writes,
+// and asynchronous per-stream ACK reading (up to 3 chunks in flight per stream) to eliminate
+// RTT stop-and-wait bubbles while enforcing Tier-1 sender-side chunk SHA-256 verification.
 func (m *Manager) sendChunksMultiTCP(
 	ctx context.Context,
 	tr *activeTransfer,
@@ -782,6 +856,15 @@ func (m *Manager) sendChunksMultiTCP(
 	runCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
 
+	var closeStreamsOnce sync.Once
+	closeAllStreams := func() {
+		closeStreamsOnce.Do(func() {
+			for _, s := range streams {
+				_ = s.Close()
+			}
+		})
+	}
+
 	var errMu sync.Mutex
 	var firstErr error
 	setErr := func(e error) {
@@ -789,17 +872,30 @@ func (m *Manager) sendChunksMultiTCP(
 		if firstErr == nil {
 			firstErr = e
 			cancelWorkers()
+			closeAllStreams()
 		}
 		errMu.Unlock()
 	}
 
-	peerID := tr.snap.PeerID
-	var wg sync.WaitGroup
-	for _, st := range streams {
-		wg.Add(1)
-		go func(stream BulkStream) {
-			defer wg.Done()
-			rawBuf := make([]byte, 0)
+	// Stage 1: Bounded read-ahead + sender source integrity verify + LZ4 compression workers.
+	readyCap := len(streams) * 2
+	if readyCap < 4 {
+		readyCap = 4
+	}
+	readyCh := make(chan preparedChunk, readyCap)
+	prefetchWorkers := 2
+	if len(missing) < prefetchWorkers {
+		prefetchWorkers = len(missing)
+	}
+	if prefetchWorkers < 1 {
+		prefetchWorkers = 1
+	}
+
+	var prefWG sync.WaitGroup
+	for w := 0; w < prefetchWorkers; w++ {
+		prefWG.Add(1)
+		go func() {
+			defer prefWG.Done()
 			for {
 				select {
 				case <-runCtx.Done():
@@ -812,59 +908,126 @@ func (m *Manager) sendChunksMultiTCP(
 						continue
 					}
 					cm := tr.chunks[idx]
-					if cap(rawBuf) < int(cm.Length) {
-						rawBuf = make([]byte, cm.Length)
-					}
-					raw := rawBuf[:cm.Length]
+					raw := make([]byte, cm.Length)
 					if _, err := f.ReadAt(raw, cm.Offset); err != nil && !errors.Is(err, io.EOF) {
 						setErr(err)
+						return
+					}
+					// Tier-1 sender integrity check: detect source file mutation mid-transfer immediately.
+					if sha256.Sum256(raw) != cm.Hash {
+						setErr(fmt.Errorf("源文件在传输过程中发生变动（块 #%d 校验不一致），已中止以防损坏", idx))
 						return
 					}
 					payload, codec := CompressSmart(raw, enableCompress)
 					if len(payload) < len(raw) {
 						tr.compSavedAtomic.Add(int64(len(raw) - len(payload)))
 					}
-					// Send chunk header: [1B kind=1][4B idx][1B codec][4B payloadLen]
-					var hdr [10]byte
-					hdr[0] = 0x01
-					binary.BigEndian.PutUint32(hdr[1:5], idx)
-					hdr[5] = codec
-					binary.BigEndian.PutUint32(hdr[6:10], uint32(len(payload)))
-					if err := stream.WriteFrame(hdr[:]); err != nil {
-						setErr(err)
+					select {
+					case <-runCtx.Done():
 						return
+					case readyCh <- preparedChunk{
+						idx:     idx,
+						origLen: cm.Length,
+						codec:   codec,
+						payload: payload,
+					}:
 					}
-					tr.wireBytesAtomic.Add(int64(len(hdr)))
+				}
+			}
+		}()
+	}
+	go func() {
+		prefWG.Wait()
+		close(readyCh)
+	}()
 
-					// Stream payload in 64 KiB frames paced by Game-First ScavengerGuard.
-					for off := 0; off < len(payload); off += tcpFrameSliceSize {
-						end := off + tcpFrameSliceSize
-						if end > len(payload) {
-							end = len(payload)
-						}
-						slice := payload[off:end]
-						if _, err := m.guard.WaitBudget(runCtx, peerID, len(slice), gameGuard); err != nil {
-							setErr(err)
-							return
-						}
-						if err := stream.WriteFrame(slice); err != nil {
-							setErr(err)
-							return
-						}
-						tr.wireBytesAtomic.Add(int64(len(slice)))
-					}
+	// Stage 2: Parallel Multi-TCP streams with async ACK reader (up to tcpPipelineDepth chunks in flight per stream).
+	peerID := tr.snap.PeerID
+	var wg sync.WaitGroup
+	for _, st := range streams {
+		wg.Add(1)
+		go func(stream BulkStream) {
+			defer wg.Done()
+			inflightCh := make(chan inflightChunk, tcpPipelineDepth)
 
-					// Wait for 5-byte chunk ack [1B ok][4B idx]
+			var ackWG sync.WaitGroup
+			ackWG.Add(1)
+			go func() {
+				defer ackWG.Done()
+				for item := range inflightCh {
 					ackBuf, err := stream.ReadFrame(64)
 					if err != nil {
 						setErr(err)
 						return
 					}
 					if len(ackBuf) < 5 || ackBuf[0] != 1 {
-						setErr(fmt.Errorf("receiver rejected chunk %d", idx))
+						setErr(fmt.Errorf("receiver rejected chunk %d", item.idx))
 						return
 					}
-					tr.doneBytesAtomic.Add(int64(cm.Length))
+					gotIdx := binary.BigEndian.Uint32(ackBuf[1:5])
+					if gotIdx != item.idx {
+						setErr(fmt.Errorf("chunk ack order mismatch: got %d want %d", gotIdx, item.idx))
+						return
+					}
+					tr.doneBytesAtomic.Add(int64(item.origLen))
+				}
+			}()
+
+			for {
+				select {
+				case <-runCtx.Done():
+					close(inflightCh)
+					ackWG.Wait()
+					return
+				case pc, ok := <-readyCh:
+					if !ok {
+						close(inflightCh)
+						ackWG.Wait()
+						return
+					}
+					select {
+					case <-runCtx.Done():
+						close(inflightCh)
+						ackWG.Wait()
+						return
+					case inflightCh <- inflightChunk{idx: pc.idx, origLen: pc.origLen}:
+					}
+
+					// Send chunk header: [1B kind=1][4B idx][1B codec][4B payloadLen]
+					var hdr [10]byte
+					hdr[0] = 0x01
+					binary.BigEndian.PutUint32(hdr[1:5], pc.idx)
+					hdr[5] = pc.codec
+					binary.BigEndian.PutUint32(hdr[6:10], uint32(len(pc.payload)))
+					if err := stream.WriteFrame(hdr[:]); err != nil {
+						setErr(err)
+						close(inflightCh)
+						ackWG.Wait()
+						return
+					}
+					tr.wireBytesAtomic.Add(int64(len(hdr)))
+
+					// Stream payload in 256 KiB frames paced by Game-First ScavengerGuard.
+					for off := 0; off < len(pc.payload); off += tcpFrameSliceSize {
+						end := off + tcpFrameSliceSize
+						if end > len(pc.payload) {
+							end = len(pc.payload)
+						}
+						slice := pc.payload[off:end]
+						if _, err := m.guard.WaitBudget(runCtx, peerID, len(slice), gameGuard); err != nil {
+							setErr(err)
+							close(inflightCh)
+							ackWG.Wait()
+							return
+						}
+						if err := stream.WriteFrame(slice); err != nil {
+							setErr(err)
+							close(inflightCh)
+							ackWG.Wait()
+							return
+						}
+						tr.wireBytesAtomic.Add(int64(len(slice)))
+					}
 				}
 			}
 		}(st)
@@ -900,6 +1063,9 @@ func (m *Manager) sendChunksBBRUDP(
 		raw := rawBuf[:cm.Length]
 		if _, err := f.ReadAt(raw, cm.Offset); err != nil && !errors.Is(err, io.EOF) {
 			return err
+		}
+		if sha256.Sum256(raw) != cm.Hash {
+			return fmt.Errorf("源文件在传输过程中发生变动（块 #%d 校验不一致），已中止以防损坏", idx)
 		}
 		payload, codec := CompressSmart(raw, enableCompress)
 		if len(payload) < len(raw) {
@@ -1124,50 +1290,127 @@ func (m *Manager) commitReceivedChunk(tr *activeTransfer, idx uint32, codec uint
 		tr.writtenChunks[idx] = true
 		tr.doneBytesAtomic.Add(int64(cm.Length))
 	}
-	allDone := len(tr.writtenChunks) == len(tr.chunks)
+	startFinalize := len(tr.writtenChunks) == len(tr.chunks) && !tr.finalized
+	if startFinalize {
+		tr.finalized = true
+	}
 	tr.mu.Unlock()
 
-	if allDone {
-		m.finalizeReceive(tr)
+	if startFinalize {
+		go m.finalizeReceive(tr)
 	}
 	return nil
 }
 
+// finalizeReceive performs Tier-2 whole-file on-disk SHA-256 + exact-size verification
+// BEFORE atomically renaming .v6part to the final destination filename.
 func (m *Manager) finalizeReceive(tr *activeTransfer) {
-	tr.fileWriteMu.Lock()
-	if tr.partFile != nil {
-		_ = tr.partFile.Sync()
-		_ = tr.partFile.Close()
-		tr.partFile = nil
-	}
-	tr.fileWriteMu.Unlock()
-
 	tr.mu.Lock()
-	if tr.snap.State == "completed" {
+	if tr.snap.State == "completed" || tr.snap.State == "failed" || tr.snap.State == "canceled" {
 		tr.mu.Unlock()
 		return
 	}
+	tr.snap.State = "verifying"
 	partPath := tr.partPath
 	finalPath := tr.finalPath
 	peerID := tr.snap.PeerID
 	tid := tr.snap.ID
+	expectedSHA := tr.snap.FileSHA256
+	expectedBytes := tr.snap.TotalBytes
 	tr.mu.Unlock()
+	m.notify()
+
+	sendDoneReliably := func(msg ctrlEnvelope) {
+		_ = m.sendCtrl(peerID, msg)
+		go func() {
+			for attempt := 0; attempt < 6; attempt++ {
+				select {
+				case <-tr.doneConfirmCh:
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
+				_ = m.sendCtrl(peerID, msg)
+			}
+		}()
+	}
+
+	failVerify := func(errMsg string, removeCorruptPart bool) {
+		tr.fileWriteMu.Lock()
+		if tr.partFile != nil {
+			_ = tr.partFile.Close()
+			tr.partFile = nil
+		}
+		tr.fileWriteMu.Unlock()
+		if removeCorruptPart {
+			_ = os.Remove(partPath)
+		}
+		tr.mu.Lock()
+		tr.snap.State = "failed"
+		tr.snap.Error = errMsg
+		tr.snap.FinishedAt = time.Now()
+		tr.mu.Unlock()
+		sendDoneReliably(ctrlEnvelope{Type: "done", TransferID: tid, Error: errMsg})
+		m.log.Error("filedrop whole-file integrity verification failed", "id", tid, "err", errMsg)
+		m.notify()
+	}
+
+	// Flush to storage, re-read the entire .v6part file from disk, and verify exact size + whole-file SHA-256.
+	var actualSHA string
+	var actualBytes int64
+	var verifyErr error
+	tr.fileWriteMu.Lock()
+	if tr.partFile != nil {
+		_ = tr.partFile.Sync()
+		if _, err := tr.partFile.Seek(0, io.SeekStart); err != nil {
+			verifyErr = err
+		} else {
+			h := sha256.New()
+			actualBytes, verifyErr = io.Copy(h, tr.partFile)
+			if verifyErr == nil {
+				actualSHA = hex.EncodeToString(h.Sum(nil))
+			}
+		}
+		_ = tr.partFile.Close()
+		tr.partFile = nil
+	} else {
+		f, err := os.Open(partPath)
+		if err != nil {
+			verifyErr = err
+		} else {
+			h := sha256.New()
+			actualBytes, verifyErr = io.Copy(h, f)
+			if verifyErr == nil {
+				actualSHA = hex.EncodeToString(h.Sum(nil))
+			}
+			_ = f.Close()
+		}
+	}
+	tr.fileWriteMu.Unlock()
+
+	if verifyErr != nil {
+		failVerify(fmt.Sprintf("落盘后读取校验失败: %v", verifyErr), false)
+		return
+	}
+	if actualBytes != expectedBytes {
+		failVerify(fmt.Sprintf("整文件大小校验失败（实际 %d 字节，预期 %d 字节），已拦截损坏文件", actualBytes, expectedBytes), true)
+		return
+	}
+	if expectedSHA != "" && actualSHA != expectedSHA {
+		failVerify(fmt.Sprintf("整文件 SHA-256 完整性校验失败（实际=%s 预期=%s），已拦截损坏文件", actualSHA[:12], expectedSHA[:12]), true)
+		return
+	}
 
 	// Resolve filename collision cleanly without overwriting existing files unless exact resume target.
 	target := uniqueSavePath(finalPath)
 	if err := os.Rename(partPath, target); err != nil {
-		tr.mu.Lock()
-		tr.snap.State = "failed"
-		tr.snap.Error = err.Error()
-		tr.snap.FinishedAt = time.Now()
-		tr.mu.Unlock()
-		_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "done", TransferID: tid, Error: err.Error()})
-		m.notify()
+		failVerify(err.Error(), false)
 		return
 	}
 
 	tr.mu.Lock()
 	tr.snap.FilePath = target
+	tr.snap.FileSHA256 = actualSHA
+	tr.snap.Verified = true
 	tr.snap.State = "completed"
 	tr.snap.FinishedAt = time.Now()
 	tr.mu.Unlock()
@@ -1175,10 +1418,15 @@ func (m *Manager) finalizeReceive(tr *activeTransfer) {
 	// Index newly received file asynchronously into BasisStore for future FastCDC dedup.
 	go m.basis.IndexFile(target)
 
-	_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "done", TransferID: tid})
-	m.log.Info("filedrop receive completed",
-		"id", tid, "path", target, "engine", tr.snap.ActiveEngine,
-		"total", tr.snap.TotalBytes, "wire", tr.wireBytesAtomic.Load(),
+	sendDoneReliably(ctrlEnvelope{
+		Type:       "done",
+		TransferID: tid,
+		FileSHA256: actualSHA,
+		Verified:   true,
+	})
+	m.log.Info("filedrop receive verified & completed",
+		"id", tid, "path", target, "sha256", actualSHA[:16], "engine", tr.snap.ActiveEngine,
+		"total", expectedBytes, "wire", tr.wireBytesAtomic.Load(),
 		"dedup", tr.dedupBytesAtomic.Load(), "comp_saved", tr.compSavedAtomic.Load())
 	m.notify()
 }
@@ -1224,6 +1472,16 @@ func (m *Manager) handleControl(peerID string, body []byte) {
 			}
 			_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "accept_ack", TransferID: msg.TransferID})
 		}
+	case "done_ack":
+		m.mu.RLock()
+		tr := m.transfers[msg.TransferID]
+		m.mu.RUnlock()
+		if tr != nil && tr.doneConfirmCh != nil {
+			select {
+			case tr.doneConfirmCh <- struct{}{}:
+			default:
+			}
+		}
 	case "done":
 		m.mu.RLock()
 		tr := m.transfers[msg.TransferID]
@@ -1233,6 +1491,7 @@ func (m *Manager) handleControl(peerID string, body []byte) {
 			case tr.doneAckCh <- msg:
 			default:
 			}
+			_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "done_ack", TransferID: msg.TransferID})
 		}
 	case "cancel":
 		m.mu.RLock()
@@ -1295,6 +1554,7 @@ func (m *Manager) handleOfferStart(peerID string, msg ctrlEnvelope) {
 				Streams:        msg.Streams,
 				EnableDedup:    msg.EnableDedup,
 				EnableCompress: msg.EnableCompress,
+				FileSHA256:     msg.FileSHA256,
 				State:          "offering",
 				StartedAt:      now,
 			},
@@ -1305,6 +1565,7 @@ func (m *Manager) handleOfferStart(peerID string, msg ctrlEnvelope) {
 			finalPath:         filepath.Join(saveDir, safeName),
 			partPath:          filepath.Join(saveDir, safeName+".v6part"),
 			acceptAckCh:       make(chan struct{}, 2),
+			doneConfirmCh:     make(chan struct{}, 2),
 			udpAssemblers:     make(map[uint32]*udpChunkAssembler),
 			writtenChunks:     make(map[uint32]bool),
 			lastSpeedAt:       now,
@@ -1420,8 +1681,9 @@ func (m *Manager) prepareReceiveAndAccept(tr *activeTransfer) {
 	if len(missing) == 0 {
 		tr.mu.Lock()
 		tr.snap.ActiveEngine = "instant_dedup"
+		tr.finalized = true
 		tr.mu.Unlock()
-		m.finalizeReceive(tr)
+		go m.finalizeReceive(tr)
 		return
 	}
 	m.notify()

@@ -1113,6 +1113,7 @@
       case "pending_accept": return { text: "待你确认接收", cls: "warn" };
       case "preparing": return { text: "校验去重块", cls: "" };
       case "transferring": return { text: "传输中", cls: "good" };
+      case "verifying": return { text: "SHA-256 校验中", cls: "good" };
       case "completed": return { text: "已完成", cls: "good" };
       case "rejected": return { text: "已拒绝", cls: "warn" };
       case "canceled": return { text: "已取消", cls: "warn" };
@@ -1197,7 +1198,10 @@
 
     // Status & engine badges (patch only when changed)
     const throttlePill = tr.game_guard_throttled ? `<span class="micro-pill warn">游戏护航退避中</span>` : "";
-    const badgesHtml = `<span class="micro-pill">${esc(fileEngineLabel(tr.active_engine))}</span>${throttlePill}<span class="micro-pill ${st.cls}">${esc(st.text)}</span>`;
+    const verifyPill = (tr.verified && tr.state === "completed")
+      ? `<span class="micro-pill good" title="整文件 SHA-256 已通过落盘校验：${esc(tr.file_sha256 || "")}">SHA-256 已校验 ✓</span>`
+      : "";
+    const badgesHtml = `<span class="micro-pill">${esc(fileEngineLabel(tr.active_engine))}</span>${throttlePill}${verifyPill}<span class="micro-pill ${st.cls}">${esc(st.text)}</span>`;
     if (el.dataset.lastBadges !== badgesHtml) {
       el.dataset.lastBadges = badgesHtml;
       el.querySelector(".fd-item-badges").innerHTML = badgesHtml;
@@ -1311,7 +1315,7 @@
           toast(`收到「${tr.peer_name || tr.peer_id}」的文件请求：${tr.file_name} (${fmtBytes(tr.total_bytes)})`, "info");
         }
       }
-      if (["scanning", "offering", "waiting_accept", "preparing", "transferring"].includes(tr.state)) activeCnt++;
+      if (["scanning", "offering", "waiting_accept", "preparing", "transferring", "verifying"].includes(tr.state)) activeCnt++;
       if (["completed", "failed", "canceled", "rejected"].includes(tr.state)) historyCnt++;
       totalDedup += Number(tr.dedup_saved_bytes || 0);
       totalComp += Number(tr.compress_saved_bytes || 0);
