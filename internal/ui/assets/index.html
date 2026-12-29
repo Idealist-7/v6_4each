@@ -534,7 +534,7 @@
                   <span class="micro-pill good">Beta · 独立数据面</span>
                   <span class="micro-pill">零虚拟网卡开销</span>
                 </div>
-                <span class="fd-hint">支持 GB 级直读 · FastCDC 跨文件去重 · 4路并发 TCP / BBR-UDP+FEC</span>
+                <span class="fd-hint">4-6路流水线 TCP / BBR-UDP 兜底 · LZ4 极速压缩 · FastCDC 去重 · 整文件 SHA-256 强校验</span>
               </div>
 
               <div class="fd-send-bar">
@@ -560,9 +560,9 @@
                 <div class="fd-opt-group">
                   <span class="hm-k">传输引擎</span>
                   <div class="seg-pills" id="segFileMode">
-                    <button class="seg-pill active" type="button" data-fmode="auto">自动</button>
-                    <button class="seg-pill" type="button" data-fmode="multi_tcp">4路并发 TCP</button>
-                    <button class="seg-pill" type="button" data-fmode="bbr_udp">BBR-UDP + FEC</button>
+                    <button class="seg-pill active" type="button" data-fmode="auto">自动 (TCP优先/UDP兜底)</button>
+                    <button class="seg-pill" type="button" data-fmode="multi_tcp">并发 TCP (4-6路)</button>
+                    <button class="seg-pill" type="button" data-fmode="bbr_udp">BBR-UDP 兜底</button>
                   </div>
                 </div>
 
@@ -579,9 +579,9 @@
                     <input type="checkbox" class="ios-switch sm" id="chkFileDedup" checked />
                     <span>FastCDC 块去重</span>
                   </label>
-                  <label class="fd-toggle-chip" title="香农熵感知极速压缩：文本/源码自动压缩，已压缩视频/ZIP 零开销跳过">
+                  <label class="fd-toggle-chip" title="香农熵感知 LZ4 极速压缩（400-900 MB/s）：文本/工程自动压缩，已压缩视频/ZIP 零开销跳过">
                     <input type="checkbox" class="ios-switch sm" id="chkFileCompress" checked />
-                    <span>熵感知压缩</span>
+                    <span>LZ4 熵感知压缩</span>
                   </label>
                 </div>
               </div>
