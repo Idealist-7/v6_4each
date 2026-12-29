@@ -537,6 +537,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/files/accept", s.handleFilesAccept)
 	s.mux.HandleFunc("/api/files/reject", s.handleFilesReject)
 	s.mux.HandleFunc("/api/files/cancel", s.handleFilesCancel)
+	s.mux.HandleFunc("/api/files/remove", s.handleFilesRemove)
+	s.mux.HandleFunc("/api/files/clear", s.handleFilesClear)
 	s.mux.HandleFunc("/api/files/pick", s.handleFilesPick)
 
 	s.mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
@@ -1094,6 +1096,40 @@ func (s *Server) handleFilesCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleFilesRemove(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	var body struct {
+		TransferID string `json:"transfer_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := fd.Remove(strings.TrimSpace(body.TransferID)); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleFilesClear(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	removed := fd.ClearHistory()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
 }
 
 func (s *Server) handleFilesPick(w http.ResponseWriter, _ *http.Request) {

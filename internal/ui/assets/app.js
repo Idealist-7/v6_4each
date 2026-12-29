@@ -1228,13 +1228,17 @@
     }
 
     // Action buttons / saved path (patch only when state/path changes)
+    const isTerminal = ["completed", "failed", "canceled", "rejected"].includes(tr.state);
     let actionsHtml = "";
     if (isPending) {
       actionsHtml = `<button class="pill-btn primary xs" type="button" data-fd-accept="${esc(tr.id)}">接收文件</button><button class="pill-btn danger xs" type="button" data-fd-reject="${esc(tr.id)}">拒绝</button>`;
     } else if (isCancelable) {
       actionsHtml = `<button class="pill-btn danger xs" type="button" data-fd-cancel="${esc(tr.id)}">取消</button>`;
-    } else if (tr.file_path && !isSend && tr.state === "completed") {
-      actionsHtml = `<span class="fd-saved-path mono" title="${esc(tr.file_path)}">已保存: ${esc(tr.file_path)}</span>`;
+    } else if (isTerminal) {
+      const savedSpan = (tr.file_path && !isSend && tr.state === "completed")
+        ? `<span class="fd-saved-path mono" title="${esc(tr.file_path)}">已保存: ${esc(tr.file_path)}</span>`
+        : "";
+      actionsHtml = `${savedSpan}<button class="pill-btn ghost xs" type="button" data-fd-remove="${esc(tr.id)}" title="删除此条历史记录（不删除本地文件）">删除</button>`;
     }
     if (el.dataset.lastActions !== actionsHtml) {
       el.dataset.lastActions = actionsHtml;
@@ -1296,6 +1300,7 @@
     const transfers = Array.isArray(fd.transfers) ? fd.transfers : [];
     const pendingList = [];
     let activeCnt = 0;
+    let historyCnt = 0;
     let totalDedup = 0;
     let totalComp = 0;
     for (const tr of transfers) {
@@ -1307,6 +1312,7 @@
         }
       }
       if (["scanning", "offering", "waiting_accept", "preparing", "transferring"].includes(tr.state)) activeCnt++;
+      if (["completed", "failed", "canceled", "rejected"].includes(tr.state)) historyCnt++;
       totalDedup += Number(tr.dedup_saved_bytes || 0);
       totalComp += Number(tr.compress_saved_bytes || 0);
     }
@@ -1347,6 +1353,9 @@
       $("lblFdTotalComp").classList.toggle("hidden", totalComp <= 0);
       const compTxt = `压缩省 ${fmtBytes(totalComp)}`;
       if ($("lblFdTotalComp").textContent !== compTxt) $("lblFdTotalComp").textContent = compTxt;
+    }
+    if ($("btnClearFileHistory")) {
+      $("btnClearFileHistory").classList.toggle("hidden", historyCnt === 0);
     }
 
     // In-place keyed DOM reconciliation (zero innerHTML nuke -> zero progress bar flicker!)
@@ -1992,7 +2001,26 @@
           toast("已取消传输任务", "info");
           await refreshStatus();
         } catch (err) { toast(err.message, "err"); }
+        return;
       }
+      const remBtn = e.target.closest("[data-fd-remove]");
+      if (remBtn) {
+        remBtn.disabled = true;
+        try {
+          await api("/api/files/remove", { method: "POST", body: JSON.stringify({ transfer_id: remBtn.dataset.fdRemove }) });
+          await refreshStatus();
+        } catch (err) {
+          remBtn.disabled = false;
+          toast(err.message, "err");
+        }
+      }
+    });
+    $("btnClearFileHistory")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/files/clear", { method: "POST" });
+        toast(`已清空 ${res.removed || 0} 条历史记录`, "info");
+        await refreshStatus();
+      } catch (err) { toast(err.message, "err"); }
     });
     $("chkFileRequireConfirm")?.addEventListener("change", async () => {
       try {
