@@ -39,9 +39,11 @@ type Config struct {
 	GameGuard      bool          `json:"game_guard"`
 	EnableDedup    bool          `json:"enable_dedup"`
 	EnableCompress bool          `json:"enable_compress"`
+	RequireConfirm bool          `json:"require_confirm"`
 }
 
-// DefaultConfig returns sensible defaults with Game-First guard, FastCDC dedup, and smart compression enabled.
+// DefaultConfig returns sensible defaults with Game-First guard, FastCDC dedup, smart compression,
+// and interactive receiver confirmation enabled.
 func DefaultConfig(saveDir string) Config {
 	return Config{
 		SaveDir:        saveDir,
@@ -50,6 +52,7 @@ func DefaultConfig(saveDir string) Config {
 		GameGuard:      true,
 		EnableDedup:    true,
 		EnableCompress: true,
+		RequireConfirm: true,
 	}
 }
 
@@ -84,7 +87,7 @@ type TransferSnapshot struct {
 	GameGuardThrottled bool          `json:"game_guard_throttled"`
 	EnableDedup        bool          `json:"enable_dedup"`
 	EnableCompress     bool          `json:"enable_compress"`
-	State              string        `json:"state"` // "scanning" | "offering" | "transferring" | "completed" | "failed" | "canceled"
+	State              string        `json:"state"` // "scanning" | "offering" | "waiting_accept" | "pending_accept" | "preparing" | "transferring" | "completed" | "rejected" | "failed" | "canceled"
 	Error              string        `json:"error,omitempty"`
 	StartedAt          time.Time     `json:"started_at"`
 	FinishedAt         time.Time     `json:"finished_at,omitempty"`
@@ -104,6 +107,7 @@ type ctrlEnvelope struct {
 	Chunks         []ChunkMeta   `json:"ch,omitempty"`
 	MissingB64     string        `json:"mb,omitempty"`
 	DedupBytes     int64         `json:"db,omitempty"`
+	Rejected       bool          `json:"rj,omitempty"`
 	Error          string        `json:"err,omitempty"`
 }
 
@@ -132,6 +136,7 @@ type activeTransfer struct {
 	compSavedAtomic    atomic.Int64
 	dedupBytesAtomic   atomic.Int64
 	lastSpeedAt        time.Time
+	transferStartAt    time.Time
 	lastWireForSpeed   int64
 	lastDoneForSpeed   int64
 	fileWriteMu        sync.Mutex
@@ -227,6 +232,7 @@ func (m *Manager) UpdateConfig(next Config) Config {
 	m.cfg.GameGuard = next.GameGuard
 	m.cfg.EnableDedup = next.EnableDedup
 	m.cfg.EnableCompress = next.EnableCompress
+	m.cfg.RequireConfirm = next.RequireConfirm
 	out := m.cfg
 	m.mu.Unlock()
 	return out
@@ -263,7 +269,11 @@ func (m *Manager) Transfers() []TransferSnapshot {
 			}
 			s.GameGuardThrottled = m.guard.IsThrottled(s.PeerID)
 		} else if s.State == "completed" && !s.FinishedAt.IsZero() {
-			totSec := s.FinishedAt.Sub(s.StartedAt).Seconds()
+			startRef := tr.transferStartAt
+			if startRef.IsZero() {
+				startRef = s.StartedAt
+			}
+			totSec := s.FinishedAt.Sub(startRef).Seconds()
 			if totSec > 0.001 {
 				s.SpeedBps = float64(s.WireBytes) / totSec
 				s.EffectiveSpeedBps = float64(s.TotalBytes) / totSec
@@ -293,7 +303,7 @@ func (m *Manager) Cancel(transferID string) error {
 	tr.mu.Lock()
 	cancel := tr.cancel
 	peerID := tr.snap.PeerID
-	if tr.snap.State != "completed" && tr.snap.State != "failed" {
+	if tr.snap.State != "completed" && tr.snap.State != "failed" && tr.snap.State != "rejected" {
 		tr.snap.State = "canceled"
 		tr.snap.FinishedAt = time.Now()
 	}
@@ -302,6 +312,81 @@ func (m *Manager) Cancel(transferID string) error {
 		cancel()
 	}
 	_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "cancel", TransferID: transferID})
+	m.notify()
+	return nil
+}
+
+// Accept approves a pending incoming file transfer and begins local FastCDC check + data transfer.
+func (m *Manager) Accept(transferID string) error {
+	m.mu.RLock()
+	tr := m.transfers[transferID]
+	m.mu.RUnlock()
+	if tr == nil {
+		return fmt.Errorf("transfer %s not found", transferID)
+	}
+	tr.mu.Lock()
+	if tr.snap.Direction != "recv" {
+		tr.mu.Unlock()
+		return errors.New("仅接收任务可确认接收")
+	}
+	if tr.snap.State != "pending_accept" {
+		st := tr.snap.State
+		tr.mu.Unlock()
+		return fmt.Errorf("当前任务状态为 %s，无法重复确认", st)
+	}
+	tr.snap.State = "preparing"
+	tr.mu.Unlock()
+	m.notify()
+
+	go m.prepareReceiveAndAccept(tr)
+	return nil
+}
+
+// Reject declines a pending incoming file transfer and notifies the remote sender immediately.
+func (m *Manager) Reject(transferID string) error {
+	m.mu.RLock()
+	tr := m.transfers[transferID]
+	m.mu.RUnlock()
+	if tr == nil {
+		return fmt.Errorf("transfer %s not found", transferID)
+	}
+	tr.mu.Lock()
+	if tr.snap.Direction != "recv" {
+		tr.mu.Unlock()
+		return errors.New("仅接收任务可执行拒绝")
+	}
+	if tr.snap.State != "pending_accept" && tr.snap.State != "offering" {
+		st := tr.snap.State
+		tr.mu.Unlock()
+		return fmt.Errorf("当前任务状态为 %s，无法拒绝", st)
+	}
+	tr.snap.State = "rejected"
+	tr.snap.Error = "已拒绝接收"
+	tr.snap.FinishedAt = time.Now()
+	peerID := tr.snap.PeerID
+	cancel := tr.cancel
+	tr.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+
+	rejectMsg := ctrlEnvelope{
+		Type:       "accept",
+		TransferID: transferID,
+		Rejected:   true,
+		Error:      "对方已拒绝接收该文件",
+	}
+	_ = m.sendCtrl(peerID, rejectMsg)
+	go func() {
+		for attempt := 0; attempt < 5; attempt++ {
+			select {
+			case <-tr.acceptAckCh:
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+			_ = m.sendCtrl(peerID, rejectMsg)
+		}
+	}()
 	m.notify()
 	return nil
 }
@@ -386,6 +471,7 @@ func (m *Manager) SendFile(ctx context.Context, peerID, localPath string, opts S
 		lastSpeedAt: now,
 	}
 
+	initialSnap := tr.snap
 	m.mu.Lock()
 	m.transfers[tid] = tr
 	m.byKey[tr.key] = tr
@@ -393,7 +479,7 @@ func (m *Manager) SendFile(ctx context.Context, peerID, localPath string, opts S
 	m.notify()
 
 	go m.runSendTransfer(runCtx, tr)
-	return tr.snap, nil
+	return initialSnap, nil
 }
 
 func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
@@ -472,7 +558,14 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 		}
 	}
 
-	// 3. Wait for receiver Accept (containing missing chunk list after local FastCDC dedup!).
+	// 3. Wait for receiver Accept or Reject (receiver may wait for explicit user confirmation).
+	tr.mu.Lock()
+	if tr.snap.State == "offering" {
+		tr.snap.State = "waiting_accept"
+	}
+	tr.mu.Unlock()
+	m.notify()
+
 	var acc ctrlEnvelope
 	select {
 	case <-ctx.Done():
@@ -480,8 +573,25 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 		return
 	case acc = <-tr.acceptCh:
 		_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "accept_ack", TransferID: tid})
-	case <-time.After(30 * time.Second):
-		fail(errors.New("等待接收端响应超时（对方可能未升级 Beta 核心或已离线）"))
+	case <-time.After(5 * time.Minute):
+		_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "cancel", TransferID: tid})
+		fail(errors.New("等待对方确认接收超时（5 分钟内未响应）"))
+		return
+	}
+	if acc.Rejected {
+		reason := acc.Error
+		if reason == "" {
+			reason = "对方已拒绝接收该文件"
+		}
+		tr.mu.Lock()
+		if tr.snap.State != "canceled" {
+			tr.snap.State = "rejected"
+			tr.snap.Error = reason
+			tr.snap.FinishedAt = time.Now()
+		}
+		tr.mu.Unlock()
+		m.log.Info("filedrop send rejected by peer", "id", tid, "file", fileName, "peer", peerID)
+		m.notify()
 		return
 	}
 	if acc.Error != "" {
@@ -555,7 +665,9 @@ func (m *Manager) runSendTransfer(ctx context.Context, tr *activeTransfer) {
 		tr.snap.ActiveEngine = "bbr_udp+fec"
 		tr.snap.Streams = 1
 	}
-	tr.lastSpeedAt = time.Now()
+	nowTx := time.Now()
+	tr.transferStartAt = nowTx
+	tr.lastSpeedAt = nowTx
 	tr.lastDoneForSpeed = tr.doneBytesAtomic.Load()
 	tr.lastWireForSpeed = 0
 	tr.mu.Unlock()
@@ -754,14 +866,22 @@ func (m *Manager) sendChunksBBRUDP(
 func (m *Manager) handleIncomingBulkStream(peerID, transferID string, _ uint8, stream BulkStream) {
 	defer stream.Close()
 
-	// Wait briefly if control accept is still finalizing transfer setup.
+	// Wait briefly if control accept is still finalizing transfer setup; reject unaccepted transfers.
 	var tr *activeTransfer
 	for i := 0; i < 30; i++ {
 		m.mu.RLock()
 		tr = m.transfers[transferID]
 		m.mu.RUnlock()
 		if tr != nil {
-			break
+			tr.mu.Lock()
+			st := tr.snap.State
+			tr.mu.Unlock()
+			if st == "transferring" {
+				break
+			}
+			if st != "preparing" {
+				return
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -770,6 +890,10 @@ func (m *Manager) handleIncomingBulkStream(peerID, transferID string, _ uint8, s
 	}
 
 	tr.mu.Lock()
+	if tr.snap.State != "transferring" {
+		tr.mu.Unlock()
+		return
+	}
 	if tr.snap.ActiveEngine == "negotiating" || tr.snap.ActiveEngine == "" {
 		tr.snap.ActiveEngine = "multi_tcp"
 	}
@@ -862,9 +986,13 @@ func (m *Manager) handleDatagram(peerID string, body []byte) {
 	if tr == nil || tr.snap.PeerID != peerID {
 		return
 	}
-	tr.wireBytesAtomic.Add(int64(len(body)))
 
 	tr.mu.Lock()
+	if tr.snap.State != "transferring" {
+		tr.mu.Unlock()
+		return
+	}
+	tr.wireBytesAtomic.Add(int64(len(body)))
 	if tr.snap.ActiveEngine == "negotiating" || tr.snap.ActiveEngine == "" {
 		tr.snap.ActiveEngine = "bbr_udp+fec"
 	}
@@ -1163,6 +1291,15 @@ func (m *Manager) handleOfferBatch(peerID string, msg ctrlEnvelope) {
 
 	_ = m.sendCtrl(peerID, ctrlEnvelope{Type: "batch_ack", TransferID: msg.TransferID, BatchIndex: msg.BatchIndex})
 	if readyToAccept {
+		if m.Config().RequireConfirm {
+			tr.mu.Lock()
+			if tr.snap.State == "offering" {
+				tr.snap.State = "pending_accept"
+			}
+			tr.mu.Unlock()
+			m.notify()
+			return
+		}
 		go m.prepareReceiveAndAccept(tr)
 	}
 }
@@ -1212,8 +1349,10 @@ func (m *Manager) prepareReceiveAndAccept(tr *activeTransfer) {
 	}
 	tr.dedupBytesAtomic.Store(savedBytes)
 	tr.doneBytesAtomic.Store(savedBytes)
+	nowRx := time.Now()
 	tr.snap.State = "transferring"
-	tr.lastSpeedAt = time.Now()
+	tr.transferStartAt = nowRx
+	tr.lastSpeedAt = nowRx
 	tr.lastDoneForSpeed = savedBytes
 	tr.mu.Unlock()
 

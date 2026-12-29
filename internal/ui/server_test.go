@@ -41,8 +41,8 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "gameMismatchNotice") || !strings.Contains(rec.Body.String(), "btnExitDryRun") {
 		t.Fatalf("expected embedded index.html to expose rule-mismatch & exit-dry-run controls")
 	}
-	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") || !strings.Contains(rec.Body.String(), "view-files") || !strings.Contains(rec.Body.String(), "segFileMode") {
-		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, btnCopyClashRule, view-files, and segFileMode")
+	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") || !strings.Contains(rec.Body.String(), "view-files") || !strings.Contains(rec.Body.String(), "segFileMode") || !strings.Contains(rec.Body.String(), "incomingFileNotice") || !strings.Contains(rec.Body.String(), "chkFileRequireConfirm") {
+		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, btnCopyClashRule, view-files, segFileMode, incomingFileNotice, and chkFileRequireConfirm")
 	}
 	if strings.Contains(rec.Body.String(), "https://") || strings.Contains(rec.Body.String(), "http://") {
 		t.Fatalf("embedded index.html must have zero external CDN references")
@@ -151,8 +151,20 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 		bytes.NewBufferString(`{"mode":"bbr_udp","streams":4,"game_guard":true,"enable_dedup":true,"enable_compress":false}`))
 	fcRec := httptest.NewRecorder()
 	srv.mux.ServeHTTP(fcRec, fcReq)
-	if fcRec.Code != http.StatusOK || !strings.Contains(fcRec.Body.String(), `"bbr_udp"`) {
-		t.Fatalf("unexpected /api/files/config response: %d %s", fcRec.Code, fcRec.Body.String())
+	if fcRec.Code != http.StatusOK || !strings.Contains(fcRec.Body.String(), `"bbr_udp"`) || !strings.Contains(fcRec.Body.String(), `"require_confirm":true`) {
+		t.Fatalf("unexpected /api/files/config response (must preserve default require_confirm=true): %d %s", fcRec.Code, fcRec.Body.String())
+	}
+	faReq := httptest.NewRequest(http.MethodPost, "/api/files/accept", bytes.NewBufferString(`{"transfer_id":"missing"}`))
+	faRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(faRec, faReq)
+	if faRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown transfer accept, got %d", faRec.Code)
+	}
+	frReq := httptest.NewRequest(http.MethodPost, "/api/files/reject", bytes.NewBufferString(`{"transfer_id":"missing"}`))
+	frRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(frRec, frReq)
+	if frRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown transfer reject, got %d", frRec.Code)
 	}
 
 	// Verify /api/ui/focus
