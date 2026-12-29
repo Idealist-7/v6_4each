@@ -123,8 +123,12 @@ func TestBulkCarrierLoopbackMultiTCPAndBBRUDPWithConcurrentTrackA(t *testing.T) 
 	srcDir := t.TempDir()
 	dstDir := t.TempDir()
 	cdc := filedrop.CDCConfig{MinSize: 16 * 1024, AvgSize: 32 * 1024, MaxSize: 64 * 1024}
-	mgrA := filedrop.NewManagerWithCDC(hub, tA, filedrop.DefaultConfig(t.TempDir()), cdc)
-	mgrB := filedrop.NewManagerWithCDC(hub, tB, filedrop.DefaultConfig(dstDir), cdc)
+	cfgA := filedrop.DefaultConfig(t.TempDir())
+	cfgA.RequireConfirm = false
+	cfgB := filedrop.DefaultConfig(dstDir)
+	cfgB.RequireConfirm = false
+	mgrA := filedrop.NewManagerWithCDC(hub, tA, cfgA, cdc)
+	mgrB := filedrop.NewManagerWithCDC(hub, tB, cfgB, cdc)
 
 	waitDone := func(mgr *filedrop.Manager, id string) filedrop.TransferSnapshot {
 		deadline := time.Now().Add(15 * time.Second)

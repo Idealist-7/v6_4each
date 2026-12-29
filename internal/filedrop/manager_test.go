@@ -254,8 +254,12 @@ func TestManagerMultiTCPDedupAndCompression(t *testing.T) {
 	dstDir := t.TempDir()
 
 	testCDC := CDCConfig{MinSize: 16 * 1024, AvgSize: 32 * 1024, MaxSize: 64 * 1024}
-	mgrA := NewManagerWithCDC(hub, cA, DefaultConfig(t.TempDir()), testCDC)
-	mgrB := NewManagerWithCDC(hub, cB, DefaultConfig(dstDir), testCDC)
+	cfgA := DefaultConfig(t.TempDir())
+	cfgA.RequireConfirm = false
+	cfgB := DefaultConfig(dstDir)
+	cfgB.RequireConfirm = false
+	mgrA := NewManagerWithCDC(hub, cA, cfgA, testCDC)
+	mgrB := NewManagerWithCDC(hub, cB, cfgB, testCDC)
 
 	// 1. Initial 1 MiB mixed-entropy transfer over 4-stream Multi-TCP.
 	v1Data := makeMixedPayload(1024*1024, 1001)
@@ -363,8 +367,12 @@ func TestManagerBBRUDPAutoFallbackUnderLoss(t *testing.T) {
 	dstDir := t.TempDir()
 
 	testCDC := CDCConfig{MinSize: 16 * 1024, AvgSize: 32 * 1024, MaxSize: 64 * 1024}
-	mgrA := NewManagerWithCDC(hub, cA, DefaultConfig(t.TempDir()), testCDC)
-	mgrB := NewManagerWithCDC(hub, cB, DefaultConfig(dstDir), testCDC)
+	cfgA := DefaultConfig(t.TempDir())
+	cfgA.RequireConfirm = false
+	cfgB := DefaultConfig(dstDir)
+	cfgB.RequireConfirm = false
+	mgrA := NewManagerWithCDC(hub, cA, cfgA, testCDC)
+	mgrB := NewManagerWithCDC(hub, cB, cfgB, testCDC)
 
 	payload := makeMixedPayload(320*1024, 2026)
 	srcPath := filepath.Join(srcDir, "lossy_test.bin")
@@ -444,5 +452,86 @@ func TestScavengerGuardGameFirstBackoff(t *testing.T) {
 	guard.updatePeerSample("peer-b", cA.snap, now.Add(5*time.Second))
 	if guard.IsThrottled("peer-b") {
 		t.Fatalf("expected immediate throttle release once game traffic stops")
+	}
+}
+
+func waitTransferState(t *testing.T, mgr *Manager, id, wantState string, timeout time.Duration) TransferSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, snap := range mgr.Transfers() {
+			if snap.ID == id && snap.State == wantState {
+				return snap
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for transfer %s state %q (current=%+v)", id, wantState, mgr.Transfers())
+	return TransferSnapshot{}
+}
+
+func TestManagerRequireConfirmAcceptAndReject(t *testing.T) {
+	hub, err := obs.NewHub(obs.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+
+	cA, cB := newMockCarrierPair(123)
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	testCDC := CDCConfig{MinSize: 16 * 1024, AvgSize: 32 * 1024, MaxSize: 64 * 1024}
+
+	// DefaultConfig has RequireConfirm == true
+	mgrA := NewManagerWithCDC(hub, cA, DefaultConfig(t.TempDir()), testCDC)
+	mgrB := NewManagerWithCDC(hub, cB, DefaultConfig(dstDir), testCDC)
+
+	payload := makeMixedPayload(128*1024, 555)
+	srcPath := filepath.Join(srcDir, "confirm_me.bin")
+	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Accept flow: receiver must pause in pending_accept with zero disk writes until Accept() is called.
+	tr1, err := mgrA.SendFile(context.Background(), "peer-b", srcPath, SendOptions{Mode: ModeMultiTCP, Streams: 2})
+	if err != nil {
+		t.Fatalf("SendFile 1: %v", err)
+	}
+	waitTransferState(t, mgrA, tr1.ID, "waiting_accept", 5*time.Second)
+	waitTransferState(t, mgrB, tr1.ID, "pending_accept", 5*time.Second)
+
+	if entries, _ := os.ReadDir(dstDir); len(entries) != 0 {
+		t.Fatalf("receiver must not create any file on disk before user confirms, found %v", entries)
+	}
+	if err := mgrB.Accept(tr1.ID); err != nil {
+		t.Fatalf("Accept failed: %v", err)
+	}
+	waitTransferDone(t, mgrA, tr1.ID, 10*time.Second)
+	doneB1 := waitTransferDone(t, mgrB, tr1.ID, 10*time.Second)
+	got1, err := os.ReadFile(doneB1.FilePath)
+	if err != nil || sha256.Sum256(got1) != sha256.Sum256(payload) {
+		t.Fatalf("accepted transfer file mismatch (err=%v)", err)
+	}
+
+	// 2. Reject flow: declining must immediately notify sender and leave no new file in dstDir.
+	srcPath2 := filepath.Join(srcDir, "reject_me.bin")
+	if err := os.WriteFile(srcPath2, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr2, err := mgrA.SendFile(context.Background(), "peer-b", srcPath2, SendOptions{Mode: ModeAuto})
+	if err != nil {
+		t.Fatalf("SendFile 2: %v", err)
+	}
+	waitTransferState(t, mgrB, tr2.ID, "pending_accept", 5*time.Second)
+	if err := mgrB.Reject(tr2.ID); err != nil {
+		t.Fatalf("Reject failed: %v", err)
+	}
+	waitTransferState(t, mgrB, tr2.ID, "rejected", 5*time.Second)
+	waitTransferState(t, mgrA, tr2.ID, "rejected", 5*time.Second)
+	if _, err := os.Stat(filepath.Join(dstDir, "reject_me.bin")); !os.IsNotExist(err) {
+		t.Fatalf("rejected file must not exist on disk")
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "reject_me.bin.v6part")); !os.IsNotExist(err) {
+		t.Fatalf("rejected .v6part file must not exist on disk")
 	}
 }

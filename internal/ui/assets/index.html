@@ -137,6 +137,14 @@
       <main class="scroll-body">
         <!-- Quiet Inline Notice Stack (hidden unless needed) -->
         <div class="notice-bar-stack">
+          <div class="inline-notice info hidden" id="incomingFileNotice" role="alert">
+            <span id="incomingFileText">收到新的文件传输请求</span>
+            <div class="row-gap">
+              <button class="pill-btn primary" id="btnBannerAcceptFile" type="button">接收文件</button>
+              <button class="pill-btn danger" id="btnBannerRejectFile" type="button">拒绝</button>
+              <button class="pill-btn ghost" id="btnBannerViewFiles" type="button">查看快传</button>
+            </div>
+          </div>
           <div class="inline-notice warn hidden" id="adminNotice" role="status">
             <span id="adminNoticeText">当前窗口未获得管理员权限（或唤醒了后台未提权的旧实例），无法创建真实 WinTun 虚拟网卡。</span>
             <button class="pill-btn primary" id="btnElevateRestart">一键以管理员重启</button>
@@ -559,6 +567,10 @@
                 </div>
 
                 <div class="fd-toggles">
+                  <label class="fd-toggle-chip" title="收到队友发来的文件时，必须手动点击「接收」后才开始建连与落盘">
+                    <input type="checkbox" class="ios-switch sm" id="chkFileRequireConfirm" checked />
+                    <span>接收前确认</span>
+                  </label>
                   <label class="fd-toggle-chip" title="检测到联机游戏流量且 ΔRTT > 15ms 时自动平滑退避，保障联机不跳 Ping">
                     <input type="checkbox" class="ios-switch sm" id="chkFileGameGuard" checked />
                     <span>游戏护航 (ΔRTT)</span>

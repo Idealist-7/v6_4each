@@ -86,7 +86,7 @@ type platformFilePicker interface {
 	PickFile() (string, error)
 }
 
-func attachFileDrop(hub *obs.Hub, eng *core.Engine, saveDir string) *filedrop.Manager {
+func attachFileDrop(hub *obs.Hub, eng *core.Engine, saveDir string, requireConfirm bool) *filedrop.Manager {
 	if eng == nil {
 		return nil
 	}
@@ -97,7 +97,9 @@ func attachFileDrop(hub *obs.Hub, eng *core.Engine, saveDir string) *filedrop.Ma
 	if strings.TrimSpace(saveDir) == "" {
 		saveDir = defaultFileDropDir()
 	}
-	return filedrop.NewManager(hub, carrier, filedrop.DefaultConfig(saveDir))
+	cfg := filedrop.DefaultConfig(saveDir)
+	cfg.RequireConfirm = requireConfirm
+	return filedrop.NewManager(hub, carrier, cfg)
 }
 
 func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Engine, core.GameRepo, error) {
@@ -189,7 +191,7 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		_ = attachFileDrop(hub, eng, defaultFileDropDir())
+		_ = attachFileDrop(hub, eng, defaultFileDropDir(), false)
 
 		err = eng.Start(ctx, core.RoomConfig{
 			LocalName:    *name,
@@ -258,7 +260,7 @@ func main() {
 		_, _ = eng.RunProbe(context.Background(), 0)
 		srv := ui.NewServer(eng, hub, repo)
 		srv.SetLogDir(logDir)
-		if fdMgr := attachFileDrop(hub, eng, defaultFileDropDir()); fdMgr != nil {
+		if fdMgr := attachFileDrop(hub, eng, defaultFileDropDir(), true); fdMgr != nil {
 			srv.SetFileDrop(fdMgr)
 		}
 		if fp, ok := plat.(platformFilePicker); ok {

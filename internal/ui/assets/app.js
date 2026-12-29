@@ -61,6 +61,8 @@
     fileMode: "auto",
     fileCfgHydrated: false,
     pendingBrowserFile: null,
+    seenPendingFiles: new Set(),
+    bannerPendingId: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1107,8 +1109,12 @@
     switch (st) {
       case "scanning": return { text: "FastCDC 扫描", cls: "" };
       case "offering": return { text: "握手中", cls: "" };
+      case "waiting_accept": return { text: "等待对方确认", cls: "warn" };
+      case "pending_accept": return { text: "待你确认接收", cls: "warn" };
+      case "preparing": return { text: "校验去重块", cls: "" };
       case "transferring": return { text: "传输中", cls: "good" };
       case "completed": return { text: "已完成", cls: "good" };
+      case "rejected": return { text: "已拒绝", cls: "warn" };
       case "canceled": return { text: "已取消", cls: "warn" };
       case "failed": return { text: "失败", cls: "warn" };
       default: return { text: st || "-", cls: "" };
@@ -1123,6 +1129,128 @@
     });
   }
 
+  async function acceptFileTransfer(tid) {
+    if (!tid) return;
+    try {
+      await api("/api/files/accept", { method: "POST", body: JSON.stringify({ transfer_id: tid }) });
+      toast("已确认接收，正在校验去重块并开始传输", "ok");
+      await refreshStatus();
+    } catch (err) { toast(err.message, "err"); }
+  }
+
+  async function rejectFileTransfer(tid) {
+    if (!tid) return;
+    try {
+      await api("/api/files/reject", { method: "POST", body: JSON.stringify({ transfer_id: tid }) });
+      toast("已拒绝该文件传输请求", "info");
+      await refreshStatus();
+    } catch (err) { toast(err.message, "err"); }
+  }
+
+  function createFileCardEl(tr) {
+    const el = document.createElement("div");
+    el.className = "fd-item is-new";
+    el.dataset.fdId = tr.id;
+    el.addEventListener("animationend", () => el.classList.remove("is-new"), { once: true });
+    el.innerHTML = `
+      <div class="fd-item-top">
+        <div class="fd-item-title">
+          <span class="fd-dir-pill"></span>
+          <span class="fd-fname"></span>
+          <span class="fd-peer-sub"></span>
+        </div>
+        <div class="fd-item-badges"></div>
+      </div>
+      <div class="fd-bar-track"><div class="fd-bar-fill"></div></div>
+      <div class="fd-item-meta tnum">
+        <div class="fd-metrics"></div>
+        <div class="fd-item-actions"></div>
+      </div>
+      <div class="fd-err hidden"></div>
+    `;
+    return el;
+  }
+
+  function patchFileCardEl(el, tr) {
+    const total = Math.max(1, Number(tr.total_bytes || 0));
+    const done = Math.min(total, Number(tr.done_bytes || 0));
+    const pct = tr.state === "completed" ? 100 : Math.min(99.9, (done / total) * 100);
+    const st = fileStateMeta(tr.state);
+    const isSend = tr.direction === "send";
+    const isPending = !isSend && tr.state === "pending_accept";
+    const isCancelable = ["scanning", "offering", "waiting_accept", "preparing", "transferring"].includes(tr.state);
+
+    el.classList.toggle("fd-item-pending", isPending);
+
+    // Static header fields (only set once or if peer name updates)
+    const dirKey = `${isSend ? "send" : "recv"}|${tr.file_name}|${tr.peer_name || tr.peer_id}`;
+    if (el.dataset.lastHead !== dirKey) {
+      el.dataset.lastHead = dirKey;
+      const dirEl = el.querySelector(".fd-dir-pill");
+      dirEl.className = `fd-dir-pill ${isSend ? "send" : "recv"}`;
+      dirEl.textContent = isSend ? "发送" : "接收";
+      const fnameEl = el.querySelector(".fd-fname");
+      fnameEl.textContent = tr.file_name || "";
+      fnameEl.title = tr.file_name || "";
+      el.querySelector(".fd-peer-sub").textContent = `${isSend ? "→" : "←"} ${tr.peer_name || tr.peer_id}`;
+    }
+
+    // Status & engine badges (patch only when changed)
+    const throttlePill = tr.game_guard_throttled ? `<span class="micro-pill warn">游戏护航退避中</span>` : "";
+    const badgesHtml = `<span class="micro-pill">${esc(fileEngineLabel(tr.active_engine))}</span>${throttlePill}<span class="micro-pill ${st.cls}">${esc(st.text)}</span>`;
+    if (el.dataset.lastBadges !== badgesHtml) {
+      el.dataset.lastBadges = badgesHtml;
+      el.querySelector(".fd-item-badges").innerHTML = badgesHtml;
+    }
+
+    // Smooth zero-flicker progress bar update in place
+    const barEl = el.querySelector(".fd-bar-fill");
+    const barCls = tr.state === "completed"
+      ? "fd-bar-fill done"
+      : (tr.state === "failed" || tr.state === "canceled" || tr.state === "rejected" ? "fd-bar-fill fail" : "fd-bar-fill");
+    if (barEl.className !== barCls) barEl.className = barCls;
+    const widthStr = `${pct.toFixed(1)}%`;
+    if (barEl.style.width !== widthStr) barEl.style.width = widthStr;
+
+    // Tabular metrics row (patch only when text changes)
+    const dedupChip = tr.dedup_saved_bytes > 0 ? `<span>去重省 <b>${fmtBytes(tr.dedup_saved_bytes)}</b></span>` : "";
+    const compChip = tr.compress_saved_bytes > 0 ? `<span>压缩省 <b>${fmtBytes(tr.compress_saved_bytes)}</b></span>` : "";
+    const effChip = (tr.effective_speed_bps > tr.speed_bps * 1.12 && tr.effective_speed_bps > 0)
+      ? `<span>等效 <b>${fmtSpeed(tr.effective_speed_bps)}</b></span>`
+      : "";
+    const speedPart = (tr.state === "pending_accept" || tr.state === "waiting_accept")
+      ? `<span>大小 <b>${fmtBytes(total)}</b></span>`
+      : `<span><b>${fmtBytes(done)}</b> / ${fmtBytes(total)} (${pct.toFixed(1)}%)</span><span>线速 <b>${fmtSpeed(tr.speed_bps)}</b></span>`;
+    const metricsHtml = `${speedPart}${effChip}${dedupChip}${compChip}`;
+    if (el.dataset.lastMetrics !== metricsHtml) {
+      el.dataset.lastMetrics = metricsHtml;
+      el.querySelector(".fd-metrics").innerHTML = metricsHtml;
+    }
+
+    // Action buttons / saved path (patch only when state/path changes)
+    let actionsHtml = "";
+    if (isPending) {
+      actionsHtml = `<button class="pill-btn primary xs" type="button" data-fd-accept="${esc(tr.id)}">接收文件</button><button class="pill-btn danger xs" type="button" data-fd-reject="${esc(tr.id)}">拒绝</button>`;
+    } else if (isCancelable) {
+      actionsHtml = `<button class="pill-btn danger xs" type="button" data-fd-cancel="${esc(tr.id)}">取消</button>`;
+    } else if (tr.file_path && !isSend && tr.state === "completed") {
+      actionsHtml = `<span class="fd-saved-path mono" title="${esc(tr.file_path)}">已保存: ${esc(tr.file_path)}</span>`;
+    }
+    if (el.dataset.lastActions !== actionsHtml) {
+      el.dataset.lastActions = actionsHtml;
+      el.querySelector(".fd-item-actions").innerHTML = actionsHtml;
+    }
+
+    // Error / rejection reason
+    const errText = tr.error || "";
+    if (el.dataset.lastErr !== errText) {
+      el.dataset.lastErr = errText;
+      const errEl = el.querySelector(".fd-err");
+      errEl.textContent = errText;
+      errEl.classList.toggle("hidden", !errText);
+    }
+  }
+
   function renderFileDrop(fd, peers) {
     if (!fd) return;
     state.fileDrop = fd;
@@ -1135,6 +1263,7 @@
       if (list.length === 0) {
         if (sel.options.length !== 1 || sel.options[0].value !== "") {
           sel.innerHTML = `<option value="">请先启动组网并添加队友</option>`;
+          sel.dataset.lastHtml = "";
         }
       } else {
         const html = list.map((p) => {
@@ -1152,11 +1281,12 @@
       }
     }
 
-    // Hydrate default config once (or when user isn't editing)
+    // Hydrate default config once
     const cfg = fd.config;
     if (cfg && !state.fileCfgHydrated) {
       state.fileCfgHydrated = true;
       setFileModeUI(cfg.mode || "auto");
+      if ($("chkFileRequireConfirm")) $("chkFileRequireConfirm").checked = cfg.require_confirm !== false;
       if ($("chkFileGameGuard")) $("chkFileGameGuard").checked = cfg.game_guard !== false;
       if ($("chkFileDedup")) $("chkFileDedup").checked = cfg.enable_dedup !== false;
       if ($("chkFileCompress")) $("chkFileCompress").checked = cfg.enable_compress !== false;
@@ -1164,94 +1294,93 @@
     }
 
     const transfers = Array.isArray(fd.transfers) ? fd.transfers : [];
+    const pendingList = [];
     let activeCnt = 0;
     let totalDedup = 0;
     let totalComp = 0;
     for (const tr of transfers) {
-      if (["scanning", "offering", "transferring"].includes(tr.state)) activeCnt++;
+      if (tr.direction === "recv" && tr.state === "pending_accept") {
+        pendingList.push(tr);
+        if (!state.seenPendingFiles.has(tr.id)) {
+          state.seenPendingFiles.add(tr.id);
+          toast(`收到「${tr.peer_name || tr.peer_id}」的文件请求：${tr.file_name} (${fmtBytes(tr.total_bytes)})`, "info");
+        }
+      }
+      if (["scanning", "offering", "waiting_accept", "preparing", "transferring"].includes(tr.state)) activeCnt++;
       totalDedup += Number(tr.dedup_saved_bytes || 0);
       totalComp += Number(tr.compress_saved_bytes || 0);
     }
 
+    // Global Incoming File Confirmation Notice Bar (visible from ANY tab)
+    const banner = $("incomingFileNotice");
+    if (banner) {
+      if (pendingList.length > 0) {
+        const first = pendingList[0];
+        state.bannerPendingId = first.id;
+        const more = pendingList.length > 1 ? `（共 ${pendingList.length} 个待确认）` : "";
+        const txt = `「${first.peer_name || first.peer_id}」请求向你发送文件：${first.file_name} (${fmtBytes(first.total_bytes)})${more}`;
+        if ($("incomingFileText").textContent !== txt) $("incomingFileText").textContent = txt;
+        banner.classList.remove("hidden");
+      } else {
+        state.bannerPendingId = "";
+        banner.classList.add("hidden");
+      }
+    }
+
     const badge = $("navFileBadge");
     if (badge) {
-      badge.textContent = activeCnt > 0 ? `${activeCnt}` : "Beta";
+      badge.classList.toggle("pending", pendingList.length > 0);
+      if (pendingList.length > 0) badge.textContent = `待确认 ${pendingList.length}`;
+      else if (activeCnt > 0) badge.textContent = `${activeCnt}`;
+      else badge.textContent = "Beta";
     }
-    if ($("lblFdActiveCount")) $("lblFdActiveCount").textContent = `${activeCnt} 进行中`;
+    if ($("lblFdActiveCount")) {
+      const cntTxt = pendingList.length > 0 ? `${pendingList.length} 待确认 · ${activeCnt} 进行中` : `${activeCnt} 进行中`;
+      if ($("lblFdActiveCount").textContent !== cntTxt) $("lblFdActiveCount").textContent = cntTxt;
+    }
     if ($("lblFdTotalDedup")) {
       $("lblFdTotalDedup").classList.toggle("hidden", totalDedup <= 0);
-      $("lblFdTotalDedup").textContent = `块去重省 ${fmtBytes(totalDedup)}`;
+      const dedupTxt = `块去重省 ${fmtBytes(totalDedup)}`;
+      if ($("lblFdTotalDedup").textContent !== dedupTxt) $("lblFdTotalDedup").textContent = dedupTxt;
     }
     if ($("lblFdTotalComp")) {
       $("lblFdTotalComp").classList.toggle("hidden", totalComp <= 0);
-      $("lblFdTotalComp").textContent = `压缩省 ${fmtBytes(totalComp)}`;
+      const compTxt = `压缩省 ${fmtBytes(totalComp)}`;
+      if ($("lblFdTotalComp").textContent !== compTxt) $("lblFdTotalComp").textContent = compTxt;
     }
 
+    // In-place keyed DOM reconciliation (zero innerHTML nuke -> zero progress bar flicker!)
     const host = $("fdTransferList");
     if (!host) return;
     if (transfers.length === 0) {
-      host.innerHTML = `<div class="empty-msg">暂无文件传输任务。连接队友后，在此直接选择本地大文件即可高速直传，不影响局域网联机延迟。</div>`;
+      if (!host.querySelector(".empty-msg")) {
+        host.innerHTML = `<div class="empty-msg">暂无文件传输任务。连接队友后，在此直接选择本地大文件即可高速直传，不影响局域网联机延迟。</div>`;
+      }
       return;
     }
 
-    host.innerHTML = transfers.map((tr) => {
-      const total = Math.max(1, Number(tr.total_bytes || 0));
-      const done = Math.min(total, Number(tr.done_bytes || 0));
-      const pct = tr.state === "completed" ? 100 : Math.min(99.9, (done / total) * 100);
-      const st = fileStateMeta(tr.state);
-      const isSend = tr.direction === "send";
-      const isActive = ["scanning", "offering", "transferring"].includes(tr.state);
-      const barCls = tr.state === "completed" ? "done" : (tr.state === "failed" || tr.state === "canceled" ? "fail" : "");
-      const throttlePill = tr.game_guard_throttled ? `<span class="micro-pill warn">游戏护航退避中</span>` : "";
-      const dedupChip = tr.dedup_saved_bytes > 0 ? `<span>去重省 <b>${fmtBytes(tr.dedup_saved_bytes)}</b></span>` : "";
-      const compChip = tr.compress_saved_bytes > 0 ? `<span>压缩省 <b>${fmtBytes(tr.compress_saved_bytes)}</b></span>` : "";
-      const effChip = (tr.effective_speed_bps > tr.speed_bps * 1.12 && tr.effective_speed_bps > 0)
-        ? `<span>等效 <b>${fmtSpeed(tr.effective_speed_bps)}</b></span>`
-        : "";
-      const rightAction = isActive
-        ? `<button class="pill-btn danger xs" data-fd-cancel="${esc(tr.id)}">取消</button>`
-        : (tr.file_path && !isSend && tr.state === "completed"
-          ? `<span class="fd-saved-path mono" title="${esc(tr.file_path)}">已保存: ${esc(tr.file_path)}</span>`
-          : "");
-      const errRow = tr.error ? `<div class="fd-err">${esc(tr.error)}</div>` : "";
-      return `
-        <div class="fd-item">
-          <div class="fd-item-top">
-            <div class="fd-item-title">
-              <span class="fd-dir-pill ${isSend ? "send" : "recv"}">${isSend ? "发送" : "接收"}</span>
-              <span class="fd-fname" title="${esc(tr.file_name)}">${esc(tr.file_name)}</span>
-              <span class="fd-peer-sub">${isSend ? "→" : "←"} ${esc(tr.peer_name || tr.peer_id)}</span>
-            </div>
-            <div class="fd-item-badges">
-              <span class="micro-pill">${esc(fileEngineLabel(tr.active_engine))}</span>
-              ${throttlePill}
-              <span class="micro-pill ${st.cls}">${esc(st.text)}</span>
-            </div>
-          </div>
-          <div class="fd-bar-track"><div class="fd-bar-fill ${barCls}" style="width:${pct.toFixed(1)}%"></div></div>
-          <div class="fd-item-meta tnum">
-            <div class="fd-metrics">
-              <span><b>${fmtBytes(done)}</b> / ${fmtBytes(total)} (${pct.toFixed(1)}%)</span>
-              <span>线速 <b>${fmtSpeed(tr.speed_bps)}</b></span>
-              ${effChip}
-              ${dedupChip}
-              ${compChip}
-            </div>
-            <div>${rightAction}</div>
-          </div>
-          ${errRow}
-        </div>
-      `;
-    }).join("");
+    const emptyEl = host.querySelector(".empty-msg");
+    if (emptyEl) emptyEl.remove();
 
-    host.querySelectorAll("[data-fd-cancel]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        try {
-          await api("/api/files/cancel", { method: "POST", body: JSON.stringify({ transfer_id: btn.dataset.fdCancel }) });
-          toast("已取消传输任务", "info");
-          await refreshStatus();
-        } catch (err) { toast(err.message, "err"); }
-      });
+    const existing = new Map();
+    for (const child of Array.from(host.children)) {
+      if (child.dataset?.fdId) existing.set(child.dataset.fdId, child);
+    }
+    const wantedIds = new Set(transfers.map((tr) => tr.id));
+    for (const [id, el] of existing) {
+      if (!wantedIds.has(id)) el.remove();
+    }
+
+    transfers.forEach((tr, idx) => {
+      let el = existing.get(tr.id);
+      if (!el) {
+        el = createFileCardEl(tr);
+      }
+      patchFileCardEl(el, tr);
+      const curAtIdx = host.children[idx];
+      if (curAtIdx !== el) {
+        host.insertBefore(el, curAtIdx || null);
+      }
     });
   }
 
@@ -1839,6 +1968,41 @@
       });
     }
     $("btnSendFile")?.addEventListener("click", sendFileNow);
+    $("btnBannerAcceptFile")?.addEventListener("click", () => acceptFileTransfer(state.bannerPendingId));
+    $("btnBannerRejectFile")?.addEventListener("click", () => rejectFileTransfer(state.bannerPendingId));
+    $("btnBannerViewFiles")?.addEventListener("click", () => switchView("files"));
+    $("fdTransferList")?.addEventListener("click", async (e) => {
+      const accBtn = e.target.closest("[data-fd-accept]");
+      if (accBtn) {
+        accBtn.disabled = true;
+        await acceptFileTransfer(accBtn.dataset.fdAccept);
+        return;
+      }
+      const rejBtn = e.target.closest("[data-fd-reject]");
+      if (rejBtn) {
+        rejBtn.disabled = true;
+        await rejectFileTransfer(rejBtn.dataset.fdReject);
+        return;
+      }
+      const canBtn = e.target.closest("[data-fd-cancel]");
+      if (canBtn) {
+        canBtn.disabled = true;
+        try {
+          await api("/api/files/cancel", { method: "POST", body: JSON.stringify({ transfer_id: canBtn.dataset.fdCancel }) });
+          toast("已取消传输任务", "info");
+          await refreshStatus();
+        } catch (err) { toast(err.message, "err"); }
+      }
+    });
+    $("chkFileRequireConfirm")?.addEventListener("change", async () => {
+      try {
+        await api("/api/files/config", {
+          method: "POST",
+          body: JSON.stringify({ require_confirm: Boolean($("chkFileRequireConfirm").checked) }),
+        });
+        toast($("chkFileRequireConfirm").checked ? "已开启接收前手动确认" : "已开启免确认自动接收", "info");
+      } catch (err) { toast(err.message, "err"); }
+    });
     $("btnSaveFileCfg")?.addEventListener("click", async () => {
       try {
         await api("/api/files/config", {
@@ -1847,6 +2011,7 @@
             save_dir: $("inpFileSaveDir")?.value?.trim() || "",
             mode: state.fileMode || "auto",
             streams: 4,
+            require_confirm: Boolean($("chkFileRequireConfirm")?.checked),
             game_guard: Boolean($("chkFileGameGuard")?.checked),
             enable_dedup: Boolean($("chkFileDedup")?.checked),
             enable_compress: Boolean($("chkFileCompress")?.checked),

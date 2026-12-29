@@ -534,6 +534,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/files/config", s.handleFilesConfig)
 	s.mux.HandleFunc("/api/files/send", s.handleFilesSend)
 	s.mux.HandleFunc("/api/files/upload", s.handleFilesUpload)
+	s.mux.HandleFunc("/api/files/accept", s.handleFilesAccept)
+	s.mux.HandleFunc("/api/files/reject", s.handleFilesReject)
 	s.mux.HandleFunc("/api/files/cancel", s.handleFilesCancel)
 	s.mux.HandleFunc("/api/files/pick", s.handleFilesPick)
 
@@ -810,7 +812,7 @@ func (s *Server) hasActiveFileTransfer() bool {
 		return false
 	}
 	for _, tr := range fd.Transfers() {
-		if tr.State == "scanning" || tr.State == "offering" || tr.State == "transferring" {
+		if tr.State == "scanning" || tr.State == "offering" || tr.State == "preparing" || tr.State == "transferring" {
 			return true
 		}
 	}
@@ -833,7 +835,7 @@ func (s *Server) handleFilesConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"config": fd.Config()})
 		return
 	}
-	var body filedrop.Config
+	body := fd.Config()
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -1010,7 +1012,7 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 				for _, tr := range fd.Transfers() {
 					if tr.ID == tid {
 						found = true
-						if tr.State == "completed" || tr.State == "failed" || tr.State == "canceled" {
+						if tr.State == "completed" || tr.State == "failed" || tr.State == "canceled" || tr.State == "rejected" {
 							_ = os.RemoveAll(dir)
 							return
 						}
@@ -1026,6 +1028,50 @@ func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
 	}(tmpDir, snap.ID)
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfer": snap})
+}
+
+func (s *Server) handleFilesAccept(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	var body struct {
+		TransferID string `json:"transfer_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := fd.Accept(strings.TrimSpace(body.TransferID)); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleFilesReject(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	var body struct {
+		TransferID string `json:"transfer_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := fd.Reject(strings.TrimSpace(body.TransferID)); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleFilesCancel(w http.ResponseWriter, r *http.Request) {

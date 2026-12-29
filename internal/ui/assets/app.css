@@ -1889,6 +1889,10 @@ html[data-theme="light"] .toast { box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12)
   letter-spacing: 0.02em;
   padding: 1px 6px;
 }
+.beta-badge.pending {
+  background: var(--blue) !important;
+  color: #fff !important;
+}
 .fd-grid {
   display: flex;
   flex-direction: column;
@@ -2009,7 +2013,20 @@ html[data-theme="light"] .toast { box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12)
   display: flex;
   flex-direction: column;
   gap: 9px;
+  transition: border-color 0.2s ease;
+}
+.fd-item.is-new {
   animation: paneEnter 0.24s var(--ease-spring);
+}
+.fd-item.fd-item-pending {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+.fd-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .fd-item-top {
   display: flex;
