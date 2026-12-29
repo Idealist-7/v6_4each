@@ -1330,16 +1330,9 @@
     const badge = $("navFileBadge");
     if (badge) {
       badge.classList.toggle("pending", pendingList.length > 0);
-      if (pendingList.length > 0) {
-        badge.textContent = `待确认 ${pendingList.length}`;
-        badge.classList.remove("hidden");
-      } else if (activeCnt > 0) {
-        badge.textContent = `${activeCnt}`;
-        badge.classList.remove("hidden");
-      } else {
-        badge.textContent = "0";
-        badge.classList.add("hidden");
-      }
+      if (pendingList.length > 0) badge.textContent = `待确认 ${pendingList.length}`;
+      else if (activeCnt > 0) badge.textContent = `${activeCnt}`;
+      else badge.textContent = "Beta";
     }
     if ($("lblFdActiveCount")) {
       const cntTxt = pendingList.length > 0 ? `${pendingList.length} 待确认 · ${activeCnt} 进行中` : `${activeCnt} 进行中`;

@@ -1881,7 +1881,7 @@ html[data-theme="light"] .toast { box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12)
 .toast.info { border-left: 3px solid var(--blue); }
 
 /* ==================== TRACK-B FILEDROP ==================== */
-.file-badge {
+.beta-badge {
   background: var(--blue-soft) !important;
   color: var(--blue) !important;
   font-size: 10px !important;
@@ -1889,7 +1889,7 @@ html[data-theme="light"] .toast { box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12)
   letter-spacing: 0.02em;
   padding: 1px 6px;
 }
-.file-badge.pending {
+.beta-badge.pending {
   background: var(--blue) !important;
   color: #fff !important;
 }
