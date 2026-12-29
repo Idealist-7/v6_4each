@@ -534,4 +534,25 @@ func TestManagerRequireConfirmAcceptAndReject(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dstDir, "reject_me.bin.v6part")); !os.IsNotExist(err) {
 		t.Fatalf("rejected .v6part file must not exist on disk")
 	}
+
+	// 3. History Remove & ClearHistory: single removal + bulk clear preserve disk files & never remove active transfers.
+	if err := mgrB.Remove(tr2.ID); err != nil {
+		t.Fatalf("Remove rejected record failed: %v", err)
+	}
+	if len(mgrB.Transfers()) != 1 {
+		t.Fatalf("expected 1 remaining record on mgrB after Remove, got %d", len(mgrB.Transfers()))
+	}
+	if cleared := mgrB.ClearHistory(); cleared != 1 {
+		t.Fatalf("expected ClearHistory to remove 1 completed record, got %d", cleared)
+	}
+	if len(mgrB.Transfers()) != 0 {
+		t.Fatalf("expected 0 records on mgrB after ClearHistory, got %d", len(mgrB.Transfers()))
+	}
+	// Disk file saved from tr1 must still be intact!
+	if _, err := os.Stat(doneB1.FilePath); err != nil {
+		t.Fatalf("ClearHistory must not delete received file on disk: %v", err)
+	}
+	if cleared := mgrA.ClearHistory(); cleared != 2 {
+		t.Fatalf("expected ClearHistory on mgrA to remove 2 records, got %d", cleared)
+	}
 }

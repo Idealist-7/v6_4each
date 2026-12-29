@@ -316,6 +316,58 @@ func (m *Manager) Cancel(transferID string) error {
 	return nil
 }
 
+func isTerminalState(state string) bool {
+	switch state {
+	case "completed", "failed", "canceled", "rejected":
+		return true
+	default:
+		return false
+	}
+}
+
+// Remove deletes one finished/terminated history record from the transfer list without touching disk files.
+func (m *Manager) Remove(transferID string) error {
+	m.mu.Lock()
+	tr := m.transfers[transferID]
+	if tr == nil {
+		m.mu.Unlock()
+		return fmt.Errorf("transfer %s not found", transferID)
+	}
+	tr.mu.Lock()
+	st := tr.snap.State
+	tr.mu.Unlock()
+	if !isTerminalState(st) {
+		m.mu.Unlock()
+		return errors.New("进行中或待确认的任务无法直接删除，请先取消或拒绝")
+	}
+	delete(m.transfers, transferID)
+	delete(m.byKey, tr.key)
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+// ClearHistory removes all finished/terminated history records while keeping active and pending transfers intact.
+func (m *Manager) ClearHistory() int {
+	m.mu.Lock()
+	removed := 0
+	for id, tr := range m.transfers {
+		tr.mu.Lock()
+		st := tr.snap.State
+		tr.mu.Unlock()
+		if isTerminalState(st) {
+			delete(m.transfers, id)
+			delete(m.byKey, tr.key)
+			removed++
+		}
+	}
+	m.mu.Unlock()
+	if removed > 0 {
+		m.notify()
+	}
+	return removed
+}
+
 // Accept approves a pending incoming file transfer and begins local FastCDC check + data transfer.
 func (m *Manager) Accept(transferID string) error {
 	m.mu.RLock()

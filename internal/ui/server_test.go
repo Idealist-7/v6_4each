@@ -41,8 +41,8 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "gameMismatchNotice") || !strings.Contains(rec.Body.String(), "btnExitDryRun") {
 		t.Fatalf("expected embedded index.html to expose rule-mismatch & exit-dry-run controls")
 	}
-	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") || !strings.Contains(rec.Body.String(), "view-files") || !strings.Contains(rec.Body.String(), "segFileMode") || !strings.Contains(rec.Body.String(), "incomingFileNotice") || !strings.Contains(rec.Body.String(), "chkFileRequireConfirm") {
-		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, btnCopyClashRule, view-files, segFileMode, incomingFileNotice, and chkFileRequireConfirm")
+	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") || !strings.Contains(rec.Body.String(), "view-files") || !strings.Contains(rec.Body.String(), "segFileMode") || !strings.Contains(rec.Body.String(), "incomingFileNotice") || !strings.Contains(rec.Body.String(), "chkFileRequireConfirm") || !strings.Contains(rec.Body.String(), "btnClearFileHistory") {
+		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, btnCopyClashRule, view-files, segFileMode, incomingFileNotice, chkFileRequireConfirm, and btnClearFileHistory")
 	}
 	if strings.Contains(rec.Body.String(), "https://") || strings.Contains(rec.Body.String(), "http://") {
 		t.Fatalf("embedded index.html must have zero external CDN references")
@@ -165,6 +165,18 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	srv.mux.ServeHTTP(frRec, frReq)
 	if frRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unknown transfer reject, got %d", frRec.Code)
+	}
+	fremReq := httptest.NewRequest(http.MethodPost, "/api/files/remove", bytes.NewBufferString(`{"transfer_id":"missing"}`))
+	fremRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(fremRec, fremReq)
+	if fremRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown transfer remove, got %d", fremRec.Code)
+	}
+	fclrReq := httptest.NewRequest(http.MethodPost, "/api/files/clear", nil)
+	fclrRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(fclrRec, fclrReq)
+	if fclrRec.Code != http.StatusOK || !strings.Contains(fclrRec.Body.String(), `"removed":0`) {
+		t.Fatalf("unexpected /api/files/clear response: %d %s", fclrRec.Code, fclrRec.Body.String())
 	}
 
 	// Verify /api/ui/focus
