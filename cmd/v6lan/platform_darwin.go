@@ -451,6 +451,10 @@ func (darwinPlatform) StartDesktopWindow(url string, _ bool, onClose func()) (pl
 	return w, true
 }
 
+func (darwinPlatform) PickFile() (string, error) {
+	return pickDarwinFile()
+}
+
 func (darwinPlatform) StartTray(platformTrayCallbacks) platformTray { return nil }
 
 func (darwinPlatform) ShowError(title, body string) {

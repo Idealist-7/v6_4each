@@ -14,6 +14,7 @@ import (
 
 	"v6_4each/internal/core"
 	"v6_4each/internal/diagtest"
+	"v6_4each/internal/filedrop"
 	"v6_4each/internal/games"
 	"v6_4each/internal/obs"
 )
@@ -40,8 +41,8 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "gameMismatchNotice") || !strings.Contains(rec.Body.String(), "btnExitDryRun") {
 		t.Fatalf("expected embedded index.html to expose rule-mismatch & exit-dry-run controls")
 	}
-	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") {
-		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, and btnCopyClashRule")
+	if !strings.Contains(rec.Body.String(), "topologySvg") || !strings.Contains(rec.Body.String(), "btnShutdownApp") || !strings.Contains(rec.Body.String(), "btnSaveRouting") || !strings.Contains(rec.Body.String(), "selTransportProto") || !strings.Contains(rec.Body.String(), "segTransportProto") || !strings.Contains(rec.Body.String(), "btnCopyClashRule") || !strings.Contains(rec.Body.String(), "view-files") || !strings.Contains(rec.Body.String(), "segFileMode") {
+		t.Fatalf("expected embedded index.html to expose topologySvg, btnShutdownApp, btnSaveRouting, selTransportProto, segTransportProto, btnCopyClashRule, view-files, and segFileMode")
 	}
 	if strings.Contains(rec.Body.String(), "https://") || strings.Contains(rec.Body.String(), "http://") {
 		t.Fatalf("embedded index.html must have zero external CDN references")
@@ -135,6 +136,22 @@ func TestUIServerRoutesAndEmbeddedAssets(t *testing.T) {
 	srv.mux.ServeHTTP(aliasRec, aliasReq)
 	if aliasRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /api/games/select alias, got %d %s", aliasRec.Code, aliasRec.Body.String())
+	}
+
+	fdMgr := filedrop.NewManager(hub, nil, filedrop.DefaultConfig(t.TempDir()))
+	srv.SetFileDrop(fdMgr)
+	fsReq := httptest.NewRequest(http.MethodGet, "/api/files/state", nil)
+	fsRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(fsRec, fsReq)
+	if fsRec.Code != http.StatusOK || !strings.Contains(fsRec.Body.String(), `"enabled":true`) {
+		t.Fatalf("unexpected /api/files/state response: %d %s", fsRec.Code, fsRec.Body.String())
+	}
+	fcReq := httptest.NewRequest(http.MethodPost, "/api/files/config",
+		bytes.NewBufferString(`{"mode":"bbr_udp","streams":4,"game_guard":true,"enable_dedup":true,"enable_compress":false}`))
+	fcRec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(fcRec, fcReq)
+	if fcRec.Code != http.StatusOK || !strings.Contains(fcRec.Body.String(), `"bbr_udp"`) {
+		t.Fatalf("unexpected /api/files/config response: %d %s", fcRec.Code, fcRec.Body.String())
 	}
 
 	// Verify /api/ui/focus

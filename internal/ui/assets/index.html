@@ -44,6 +44,14 @@
           <span class="nav-badge tnum" id="navPeerCount">0</span>
         </button>
 
+        <button class="nav-btn" data-view="files">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11.8 2.8L4.8 11.2h4.7L8.2 17.2l7-8.4h-4.7l1.3-6z"/>
+          </svg>
+          <span class="nav-lbl">快传</span>
+          <span class="nav-badge beta-badge" id="navFileBadge">Beta</span>
+        </button>
+
         <button class="nav-btn" data-view="logs">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="10" cy="10" r="7"/>
@@ -509,6 +517,94 @@
             <div class="card">
               <div class="matrix-wrap" id="matrixWrap">
                 <div class="empty-msg">点击右上角「运行全网互测」生成 N×N 双向延迟矩阵。</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 2.5: TRACK-B HIGH-SPEED P2P FILEDROP (BETA) ==================== -->
+        <section class="view" id="view-files">
+          <div class="fd-grid">
+            <div class="card fd-composer bento-anim" style="--stagger:0" id="fdDropZone">
+              <div class="fd-head">
+                <div class="fd-head-left">
+                  <span class="card-kicker">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M9.5 1.8L3.8 8.8h3.8L6.5 14.2l5.7-7H8.4l1.1-5.4z"/>
+                    </svg>
+                    v6Drop 极速点对点直传
+                  </span>
+                  <span class="micro-pill good">Beta · 独立数据面</span>
+                  <span class="micro-pill">零虚拟网卡开销</span>
+                </div>
+                <span class="fd-hint">支持 GB 级直读 · FastCDC 跨文件去重 · 4路并发 TCP / BBR-UDP+FEC</span>
+              </div>
+
+              <div class="fd-send-bar">
+                <div class="fd-field fd-peer-col">
+                  <label class="hm-k" for="selFilePeer">接收队友</label>
+                  <select class="field-inp" id="selFilePeer">
+                    <option value="">请先启动组网并添加队友</option>
+                  </select>
+                </div>
+
+                <div class="fd-field fd-path-col">
+                  <label class="hm-k" for="inpFilePath">待发文件（本地零拷贝直读 / 拖入文件）</label>
+                  <div class="fd-path-row">
+                    <button class="pill-btn ghost" id="btnPickLocalFile" type="button">选择文件</button>
+                    <input class="field-inp mono fd-path-inp" id="inpFilePath" placeholder="点击「选择文件」、粘贴完整本地路径，或将文件拖到此卡片..." />
+                    <input type="file" id="inpBrowserFile" class="hidden" />
+                    <button class="pill-btn primary" id="btnSendFile" type="button">极速发送</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="fd-opts-row">
+                <div class="fd-opt-group">
+                  <span class="hm-k">传输引擎</span>
+                  <div class="seg-pills" id="segFileMode">
+                    <button class="seg-pill active" type="button" data-fmode="auto">自动</button>
+                    <button class="seg-pill" type="button" data-fmode="multi_tcp">4路并发 TCP</button>
+                    <button class="seg-pill" type="button" data-fmode="bbr_udp">BBR-UDP + FEC</button>
+                  </div>
+                </div>
+
+                <div class="fd-toggles">
+                  <label class="fd-toggle-chip" title="检测到联机游戏流量且 ΔRTT > 15ms 时自动平滑退避，保障联机不跳 Ping">
+                    <input type="checkbox" class="ios-switch sm" id="chkFileGameGuard" checked />
+                    <span>游戏护航 (ΔRTT)</span>
+                  </label>
+                  <label class="fd-toggle-chip" title="FastCDC 内容分块去重：同名/新版文件或断点续传仅发送变化块">
+                    <input type="checkbox" class="ios-switch sm" id="chkFileDedup" checked />
+                    <span>FastCDC 块去重</span>
+                  </label>
+                  <label class="fd-toggle-chip" title="香农熵感知极速压缩：文本/源码自动压缩，已压缩视频/ZIP 零开销跳过">
+                    <input type="checkbox" class="ios-switch sm" id="chkFileCompress" checked />
+                    <span>熵感知压缩</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="fd-save-row">
+                <span class="hm-k">接收保存目录</span>
+                <input class="field-inp sm mono fd-save-inp" id="inpFileSaveDir" placeholder="接收文件默认保存目录" />
+                <button class="pill-btn ghost xs" id="btnSaveFileCfg" type="button">保存默认配置</button>
+              </div>
+            </div>
+
+            <div class="card fd-queue-card bento-anim" style="--stagger:1">
+              <div class="fd-queue-head">
+                <div class="fd-head-left">
+                  <span class="card-kicker">传输队列</span>
+                  <span class="micro-pill tnum" id="lblFdActiveCount">0 进行中</span>
+                </div>
+                <div class="fd-summary-pills">
+                  <span class="micro-pill good tnum hidden" id="lblFdTotalDedup">去重省 0 B</span>
+                  <span class="micro-pill tnum hidden" id="lblFdTotalComp">压缩省 0 B</span>
+                </div>
+              </div>
+              <div class="fd-list" id="fdTransferList">
+                <div class="empty-msg">暂无文件传输任务。连接队友后，在此直接选择本地大文件即可高速直传，不影响局域网联机延迟。</div>
               </div>
             </div>
           </div>

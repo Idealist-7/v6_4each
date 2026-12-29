@@ -292,9 +292,23 @@ func (t *PureIPv6Transport) tcpAcceptLoop(ctx context.Context, ln *net.TCPListen
 }
 
 func (t *PureIPv6Transport) handleIncomingTCPConn(ctx context.Context, conn net.Conn) {
+	_ = conn.SetReadDeadline(time.Now().Add(tcpPreAuthDeadline))
+	var lenHdr [2]byte
+	if _, err := io.ReadFull(conn, lenHdr[:]); err != nil {
+		_ = conn.Close()
+		return
+	}
+	n := int(binary.BigEndian.Uint16(lenHdr[:]))
+	if n == bulkTCPPreface {
+		t.handleIncomingBulkTCPStream(ctx, conn)
+		return
+	}
 	buf := make([]byte, 8192)
-	n, err := readTCPFrame(conn, buf, tcpPreAuthDeadline)
-	if err != nil {
+	if n < wireHeaderLen+1+16 || n > len(buf) {
+		_ = conn.Close()
+		return
+	}
+	if _, err := io.ReadFull(conn, buf[:n]); err != nil {
 		_ = conn.Close()
 		return
 	}

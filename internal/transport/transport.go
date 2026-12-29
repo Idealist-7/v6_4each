@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"v6_4each/internal/core"
+	"v6_4each/internal/filedrop"
 	"v6_4each/internal/obs"
 )
 
@@ -179,6 +180,10 @@ type PureIPv6Transport struct {
 	byVIP        map[netip.Addr]*peerSession
 	onInbound    func(srcPeerID string, srcVIP netip.Addr, ipv4Packet []byte)
 	onPeersChg   func()
+	onBulkCtrl   func(peerID string, body []byte)
+	onBulkData   func(peerID string, body []byte)
+	onBulkStream func(peerID, transferID string, streamIdx uint8, stream filedrop.BulkStream)
+	lastGameTxNs atomic.Int64 // UnixNano of most recent Track-A virtual NIC packet sent
 	runCtx       context.Context
 	cancel       context.CancelFunc
 	readCancel   context.CancelFunc
@@ -1159,6 +1164,7 @@ func (t *PureIPv6Transport) OnInboundPacket(handler func(srcPeerID string, srcVI
 
 // SendUnicast sends an IPv4 packet to the peer owning dstVIP, chunking if > MaxInnerChunk.
 func (t *PureIPv6Transport) SendUnicast(dstVIP netip.Addr, ipv4Packet []byte) error {
+	t.lastGameTxNs.Store(time.Now().UnixNano())
 	t.mu.RLock()
 	s := t.byVIP[dstVIP]
 	t.mu.RUnlock()
@@ -1170,6 +1176,7 @@ func (t *PureIPv6Transport) SendUnicast(dstVIP netip.Addr, ipv4Packet []byte) er
 
 // SendBroadcast fans out an IPv4 packet to every active, non-conflicted peer.
 func (t *PureIPv6Transport) SendBroadcast(ipv4Packet []byte) error {
+	t.lastGameTxNs.Store(time.Now().UnixNano())
 	t.mu.RLock()
 	sessions := make([]*peerSession, 0, len(t.peersByID))
 	for _, s := range t.peersByID {
@@ -1997,6 +2004,8 @@ func (t *PureIPv6Transport) dispatchVerifiedFrame(sess *peerSession, plain []byt
 	t.mu.RLock()
 	localTag := t.localTag
 	cb := t.onInbound
+	bulkCtrlCb := t.onBulkCtrl
+	bulkDataCb := t.onBulkData
 	t.mu.RUnlock()
 
 	msgType := plain[0]
@@ -2178,6 +2187,16 @@ func (t *PureIPv6Transport) dispatchVerifiedFrame(sess *peerSession, plain []byt
 		t.handlePunchSync(sess, body)
 	case msgLinkState:
 		t.handleLinkState(sess, body)
+	case msgBulkCtrl:
+		if bulkCtrlCb != nil {
+			cp := append([]byte(nil), body...)
+			bulkCtrlCb(sess.desc.PeerID, cp)
+		}
+	case msgBulkData:
+		if bulkDataCb != nil {
+			cp := append([]byte(nil), body...)
+			bulkDataCb(sess.desc.PeerID, cp)
+		}
 	case msgRoutedRelay:
 		if len(body) < 1+8+wireHeaderLen+1+16 {
 			return

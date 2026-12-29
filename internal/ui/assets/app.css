@@ -1865,3 +1865,218 @@ html[data-theme="light"] .toast { box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12)
 .toast.warn { border-left: 3px solid var(--amber); }
 .toast.err { border-left: 3px solid var(--rose); }
 .toast.info { border-left: 3px solid var(--blue); }
+
+/* ==================== TRACK-B FILEDROP (BETA) ==================== */
+.beta-badge {
+  background: var(--blue-soft) !important;
+  color: var(--blue) !important;
+  font-size: 10px !important;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 1px 6px;
+}
+.fd-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 1080px;
+}
+.fd-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.fd-composer.drag-over {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+.fd-head, .fd-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fd-head-left, .fd-summary-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fd-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.fd-send-bar {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+@media (max-width: 780px) {
+  .fd-send-bar { grid-template-columns: 1fr; }
+}
+.fd-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.fd-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fd-path-inp {
+  flex: 1;
+  min-width: 0;
+}
+.fd-opts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--hairline);
+}
+.fd-opt-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fd-toggles {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.fd-toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+.ios-switch.sm {
+  transform: scale(0.84);
+  transform-origin: left center;
+}
+.fd-save-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.fd-save-inp {
+  flex: 1;
+  min-width: 0;
+}
+.fd-queue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fd-item {
+  background: var(--card-2);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  animation: paneEnter 0.24s var(--ease-spring);
+}
+.fd-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fd-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.fd-dir-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.fd-dir-pill.send { background: var(--blue-soft); color: var(--blue); }
+.fd-dir-pill.recv { background: var(--green-soft); color: var(--green); }
+.fd-fname {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fd-peer-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.fd-item-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fd-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+.fd-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--blue);
+  transition: width 0.35s var(--ease-spring);
+}
+.fd-bar-fill.done { background: var(--green); }
+.fd-bar-fill.fail { background: var(--rose); }
+.fd-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.fd-metrics {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fd-err {
+  font-size: 12px;
+  color: var(--rose);
+}
+.fd-saved-path {
+  font-size: 11.5px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 520px;
+}

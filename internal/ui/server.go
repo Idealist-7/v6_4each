@@ -4,10 +4,13 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +18,7 @@ import (
 
 	"v6_4each/internal/core"
 	"v6_4each/internal/diagtest"
+	"v6_4each/internal/filedrop"
 	"v6_4each/internal/obs"
 )
 
@@ -32,9 +36,12 @@ type Server struct {
 
 	mu         sync.RWMutex
 	logDir     string
+	filedrop   *filedrop.Manager
+	onPickFile func() (string, error)
 	onShutdown func()
 	onFocus    func()
 	focusSubs  map[chan struct{}]struct{}
+	fileSubs   map[chan struct{}]struct{}
 }
 
 // NewServer creates a local WebUI HTTP/SSE server bound only to 127.0.0.1.
@@ -47,9 +54,40 @@ func NewServer(engine *core.Engine, hub *obs.Hub, games core.GameRepo) *Server {
 		mux:       http.NewServeMux(),
 		logDir:    "logs",
 		focusSubs: make(map[chan struct{}]struct{}),
+		fileSubs:  make(map[chan struct{}]struct{}),
 	}
 	s.routes()
 	return s
+}
+
+// SetFileDrop attaches the optional Track-B high-speed P2P file transfer manager.
+func (s *Server) SetFileDrop(m *filedrop.Manager) {
+	s.mu.Lock()
+	s.filedrop = m
+	s.mu.Unlock()
+	if m != nil {
+		m.OnChange(s.TriggerFileUpdate)
+	}
+}
+
+// SetOnPickFile registers an optional native OS file-picker callback so large files
+// can be selected directly by disk path without copying gigabytes through browser RAM.
+func (s *Server) SetOnPickFile(fn func() (string, error)) {
+	s.mu.Lock()
+	s.onPickFile = fn
+	s.mu.Unlock()
+}
+
+// TriggerFileUpdate wakes connected SSE streams to push fresh FileDrop transfer snapshots.
+func (s *Server) TriggerFileUpdate() {
+	s.mu.RLock()
+	for ch := range s.fileSubs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	s.mu.RUnlock()
 }
 
 // SetLogDir overrides the directory where diagnostic bundles are exported.
@@ -451,17 +489,26 @@ func (s *Server) routes() {
 		s.mu.RLock()
 		logDir := s.logDir
 		s.mu.RUnlock()
-		path, err := s.hub.ExportDiagnosticFile(logDir, 1500, map[string]obs.DiagnosticContributor{
+		contribs := map[string]obs.DiagnosticContributor{
 			"engine_status": func() any { return s.engine.Status() },
 			"games":         func() any { return s.games.List() },
 			"test_server":   func() any { return s.diag.Status() },
-		})
+			"filedrop":      func() any { return s.fileDropSnapshot() },
+		}
+		path, err := s.hub.ExportDiagnosticFile(logDir, 1500, contribs)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"path": path})
 	})
+
+	s.mux.HandleFunc("/api/files/state", s.handleFilesState)
+	s.mux.HandleFunc("/api/files/config", s.handleFilesConfig)
+	s.mux.HandleFunc("/api/files/send", s.handleFilesSend)
+	s.mux.HandleFunc("/api/files/upload", s.handleFilesUpload)
+	s.mux.HandleFunc("/api/files/cancel", s.handleFilesCancel)
+	s.mux.HandleFunc("/api/files/pick", s.handleFilesPick)
 
 	s.mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
@@ -488,17 +535,22 @@ func (s *Server) routes() {
 		defer unsubBus()
 
 		focusCh := make(chan struct{}, 2)
+		fileCh := make(chan struct{}, 2)
 		s.mu.Lock()
 		s.focusSubs[focusCh] = struct{}{}
+		s.fileSubs[fileCh] = struct{}{}
 		s.mu.Unlock()
 		defer func() {
 			s.mu.Lock()
 			delete(s.focusSubs, focusCh)
+			delete(s.fileSubs, fileCh)
 			s.mu.Unlock()
 		}()
 
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
+		fastTick := time.NewTicker(600 * time.Millisecond)
+		defer fastTick.Stop()
 
 		pushStatus := func() {
 			b, _ := json.Marshal(s.statusSnapshot())
@@ -524,8 +576,14 @@ func (s *Server) routes() {
 			case <-focusCh:
 				_, _ = w.Write([]byte("event: ui_focus\ndata: {}\n\n"))
 				flusher.Flush()
+			case <-fileCh:
+				pushStatus()
 			case <-statusCh:
 				pushStatus()
+			case <-fastTick.C:
+				if s.hasActiveFileTransfer() {
+					pushStatus()
+				}
 			case <-ticker.C:
 				pushStatus()
 			}
@@ -677,7 +735,305 @@ func (s *Server) statusSnapshot() map[string]any {
 		"topology":    st.Topology,
 		"counters":    s.hub.Tap.Snapshot(),
 		"test_server": s.diag.Status(),
+		"filedrop":    s.fileDropSnapshot(),
 	}
+}
+
+func (s *Server) fileDropSnapshot() map[string]any {
+	s.mu.RLock()
+	fd := s.filedrop
+	canPick := s.onPickFile != nil
+	s.mu.RUnlock()
+	if fd == nil {
+		return map[string]any{
+			"enabled":   false,
+			"can_pick":  canPick,
+			"transfers": []filedrop.TransferSnapshot{},
+		}
+	}
+	return map[string]any{
+		"enabled":   true,
+		"can_pick":  canPick,
+		"config":    fd.Config(),
+		"transfers": fd.Transfers(),
+	}
+}
+
+func (s *Server) hasActiveFileTransfer() bool {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		return false
+	}
+	for _, tr := range fd.Transfers() {
+		if tr.State == "scanning" || tr.State == "offering" || tr.State == "transferring" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handleFilesState(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.fileDropSnapshot())
+}
+
+func (s *Server) handleFilesConfig(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{"config": fd.Config()})
+		return
+	}
+	var body filedrop.Config
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	updated := fd.UpdateConfig(body)
+	s.TriggerFileUpdate()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": updated})
+}
+
+func (s *Server) handleFilesSend(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	var body struct {
+		PeerID         string                 `json:"peer_id"`
+		FilePath       string                 `json:"file_path"`
+		Mode           filedrop.TransportMode `json:"mode,omitempty"`
+		Streams        int                    `json:"streams,omitempty"`
+		GameGuard      *bool                  `json:"game_guard,omitempty"`
+		EnableDedup    *bool                  `json:"enable_dedup,omitempty"`
+		EnableCompress *bool                  `json:"enable_compress,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	peerID := strings.TrimSpace(body.PeerID)
+	filePath := strings.TrimSpace(strings.Trim(body.FilePath, `"`))
+	if peerID == "" {
+		writeErr(w, http.StatusBadRequest, &errMsg{"请选择接收队友"})
+		return
+	}
+	if filePath == "" {
+		writeErr(w, http.StatusBadRequest, &errMsg{"请选择或输入本地文件路径"})
+		return
+	}
+	snap, err := fd.SendFile(r.Context(), peerID, filePath, filedrop.SendOptions{
+		Mode:           body.Mode,
+		Streams:        body.Streams,
+		GameGuard:      body.GameGuard,
+		EnableDedup:    body.EnableDedup,
+		EnableCompress: body.EnableCompress,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfer": snap})
+}
+
+func (s *Server) handleFilesUpload(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	var peerID, modeStr string
+	var streams int
+	var gameGuard, enableDedup, enableCompress *bool
+	var tmpDir, stagedPath string
+
+	parseOptBool := func(v string) *bool {
+		b := v == "1" || strings.EqualFold(v, "true")
+		return &b
+	}
+
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if tmpDir != "" {
+				_ = os.RemoveAll(tmpDir)
+			}
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		name := part.FormName()
+		if name == "file" {
+			base := filepath.Base(strings.TrimSpace(part.FileName()))
+			if base == "" || base == "." || base == ".." {
+				base = "upload.bin"
+			}
+			tmpDir, err = os.MkdirTemp("", "v6drop_upload_*")
+			if err != nil {
+				_ = part.Close()
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			stagedPath = filepath.Join(tmpDir, base)
+			dst, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if err != nil {
+				_ = part.Close()
+				_ = os.RemoveAll(tmpDir)
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			_, cpErr := io.Copy(dst, part)
+			_ = dst.Close()
+			_ = part.Close()
+			if cpErr != nil {
+				_ = os.RemoveAll(tmpDir)
+				writeErr(w, http.StatusInternalServerError, cpErr)
+				return
+			}
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(part, 4096))
+		_ = part.Close()
+		val := strings.TrimSpace(string(raw))
+		switch name {
+		case "peer_id":
+			peerID = val
+		case "mode":
+			modeStr = val
+		case "streams":
+			streams, _ = strconv.Atoi(val)
+		case "game_guard":
+			gameGuard = parseOptBool(val)
+		case "enable_dedup":
+			enableDedup = parseOptBool(val)
+		case "enable_compress":
+			enableCompress = parseOptBool(val)
+		}
+	}
+
+	if peerID == "" || stagedPath == "" {
+		if tmpDir != "" {
+			_ = os.RemoveAll(tmpDir)
+		}
+		writeErr(w, http.StatusBadRequest, &errMsg{"缺少目标队友或上传文件"})
+		return
+	}
+
+	snap, err := fd.SendFile(r.Context(), peerID, stagedPath, filedrop.SendOptions{
+		Mode:           filedrop.TransportMode(modeStr),
+		Streams:        streams,
+		GameGuard:      gameGuard,
+		EnableDedup:    enableDedup,
+		EnableCompress: enableCompress,
+	})
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	go func(dir, tid string) {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		timeout := time.NewTimer(6 * time.Hour)
+		defer timeout.Stop()
+		for {
+			select {
+			case <-timeout.C:
+				_ = os.RemoveAll(dir)
+				return
+			case <-ticker.C:
+				found := false
+				for _, tr := range fd.Transfers() {
+					if tr.ID == tid {
+						found = true
+						if tr.State == "completed" || tr.State == "failed" || tr.State == "canceled" {
+							_ = os.RemoveAll(dir)
+							return
+						}
+						break
+					}
+				}
+				if !found {
+					_ = os.RemoveAll(dir)
+					return
+				}
+			}
+		}
+	}(tmpDir, snap.ID)
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfer": snap})
+}
+
+func (s *Server) handleFilesCancel(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	fd := s.filedrop
+	s.mu.RUnlock()
+	if fd == nil {
+		writeErr(w, http.StatusServiceUnavailable, &errMsg{"极速快传引擎尚未启用"})
+		return
+	}
+	var body struct {
+		TransferID string `json:"transfer_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := fd.Cancel(strings.TrimSpace(body.TransferID)); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleFilesPick(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
+	pick := s.onPickFile
+	s.mu.RUnlock()
+	if pick == nil {
+		writeErr(w, http.StatusNotImplemented, &errMsg{"当前环境不支持原生文件路径选择器，请直接拖入文件或粘贴本地路径"})
+		return
+	}
+	path, err := pick()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(path) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "canceled": true})
+		return
+	}
+	st, statErr := os.Stat(path)
+	var size int64
+	if statErr == nil {
+		size = st.Size()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"path": path,
+		"name": filepath.Base(path),
+		"size": size,
+	})
 }
 
 type preflightItem struct {

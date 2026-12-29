@@ -23,6 +23,8 @@ const (
 	msgPunchSync     byte = 0x0D
 	msgRoutedRelay   byte = 0x0E
 	msgLinkState     byte = 0x0F
+	msgBulkCtrl      byte = 0x10
+	msgBulkData      byte = 0x11
 
 	// Wire layout (zero static magic bytes, zero cleartext tags, zero cleartext counters):
 	//   [0:8]   8B CSPRNG random salt

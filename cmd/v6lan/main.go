@@ -17,6 +17,7 @@ import (
 
 	"v6_4each/internal/core"
 	"v6_4each/internal/diagtest"
+	"v6_4each/internal/filedrop"
 	"v6_4each/internal/firewall"
 	"v6_4each/internal/games"
 	"v6_4each/internal/obs"
@@ -70,6 +71,33 @@ func defaultStatePath() string {
 		return filepath.Join(dir, "v6_4Each", "v6lan_state.json")
 	}
 	return "v6lan_state.json"
+}
+
+func defaultFileDropDir() string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "Downloads")
+	}
+	return filepath.Join(exeDir(), "Downloads")
+}
+
+// platformFilePicker is an optional interface implemented by desktop OS backends
+// to open a native zero-copy file dialog returning the exact on-disk path.
+type platformFilePicker interface {
+	PickFile() (string, error)
+}
+
+func attachFileDrop(hub *obs.Hub, eng *core.Engine, saveDir string) *filedrop.Manager {
+	if eng == nil {
+		return nil
+	}
+	carrier, ok := eng.Transport().(filedrop.BulkCarrier)
+	if !ok {
+		return nil
+	}
+	if strings.TrimSpace(saveDir) == "" {
+		saveDir = defaultFileDropDir()
+	}
+	return filedrop.NewManager(hub, carrier, filedrop.DefaultConfig(saveDir))
 }
 
 func buildEngineForState(hub *obs.Hub, dryRun bool, statePath string) (*core.Engine, core.GameRepo, error) {
@@ -232,6 +260,12 @@ func main() {
 		_, _ = eng.RunProbe(context.Background(), 0)
 		srv := ui.NewServer(eng, hub, repo)
 		srv.SetLogDir(logDir)
+		if fdMgr := attachFileDrop(hub, eng, defaultFileDropDir()); fdMgr != nil {
+			srv.SetFileDrop(fdMgr)
+		}
+		if fp, ok := plat.(platformFilePicker); ok {
+			srv.SetOnPickFile(fp.PickFile)
+		}
 		url, err := srv.Start(*addr)
 		if err != nil {
 			if !*noOpen {
