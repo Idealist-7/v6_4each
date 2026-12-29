@@ -529,7 +529,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]any{"path": path})
 	})
 
-	// Track-B High-Speed P2P FileDrop (Beta) endpoints
+	// Track-B High-Speed P2P FileDrop endpoints
 	s.mux.HandleFunc("/api/files/state", s.handleFilesState)
 	s.mux.HandleFunc("/api/files/config", s.handleFilesConfig)
 	s.mux.HandleFunc("/api/files/send", s.handleFilesSend)
